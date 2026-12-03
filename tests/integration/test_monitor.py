@@ -39,6 +39,27 @@ def state(api):
     return api.get(API + "/cameras").json()[0]
 
 
+def test_invalid_rtsp_address_leaves_other_cameras_and_manual_analysis_available(tmp_path, payload):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "cameras.json").write_text(json.dumps([
+        {"id": "demo-1", "name": "Invalid", "rtsp_url": "rtsp://example.invalid:bad/camera"},
+        {"id": "working", "name": "Configured", "rtsp_url": "rtsp://127.0.0.1:8554/camera"},
+    ]), encoding="utf-8")
+    with client(profile, payload) as api:
+        invalid, valid = api.get(API + "/cameras").json()
+        assert not invalid["source_configured"]
+        assert invalid["connection_status"] == "unavailable"
+        assert invalid["error_code"] == "invalid_rtsp_source"
+        assert valid["source_configured"]
+        response = api.post(API + "/cameras/demo-1/capture", json={})
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "invalid_rtsp_source"
+        assert "example.invalid" not in response.text
+        frame = upload(api, payload, "07-clear")
+        assert wait_job(api, submit(api, frame))["status"] == "done"
+
+
 def test_warning_updates_and_operator_promotes_manually(tmp_path, payload):
     with client(tmp_path / "profile", payload) as api:
         first = upload(api, payload, "08-poor-visibility")
@@ -224,8 +245,13 @@ def test_real_rtsp_capture_and_recovery(tmp_path, payload):
                 assert wait_job(api, capture["job_id"])["frame_id"] == manual["id"]
                 with Store(profile).connect() as db:
                     assert db.execute("SELECT count(*) FROM job WHERE status='done'").fetchone()[0] >= 2
-                previous = state(api)["last_frame_id"]
             until(lambda: state(api)["connection_status"] == "unavailable")
+            previous = state(api)["last_frame_id"]
+            assert previous is not None
+            offline = api.post(API + "/cameras/demo-1/capture")
+            assert offline.status_code == 202
+            offline_route = API + f"/captures/{offline.json()['id']}"
+            until(lambda: api.get(offline_route).json()["status"] == "failed", timeout=20)
             assert state(api)["last_frame_id"] == previous
             with service(publisher):
                 until(lambda: state(api)["connection_status"] == "online" and state(api)["last_frame_id"] != previous)

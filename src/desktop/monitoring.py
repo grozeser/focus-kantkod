@@ -5,7 +5,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt
 from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
-from .domain import CLASSES
+from .domain import CLASSES, city_time
 from .report import fill_options
 
 
@@ -96,8 +96,10 @@ class Monitoring(QWidget):
         status = {"idle": "Остановлена", "connecting": "Подключается", "online": "На связи", "unavailable": "Недоступна"}
         self.status.setText(status.get(item.get("connection_status"), "Выберите камеру.") if enabled
                             else "У камеры не настроен источник RTSP." if item else "Выберите камеру.")
-        if enabled and item.get("last_frame_at"):
-            self.status.setText(f"{self.status.text()} · последний кадр {item['last_frame_at']}")
+        if item.get("error_code") == "invalid_rtsp_source":
+            self.status.setText("Некорректный RTSP-адрес. Проверьте настройки этой камеры.")
+        if enabled and (captured := city_time(item.get("last_frame_at"))):
+            self.status.setText(f"{self.status.text()} · последний кадр {captured:%d.%m %H:%M}")
 
     def change_interval(self):
         key = self.camera.currentData()
@@ -122,23 +124,30 @@ class Monitoring(QWidget):
         key = self.camera.currentData()
         if key:
             self.api.request("POST", "/cameras/" + quote(key, safe="") + "/capture",
-                             self.capture_received, data={})
+                             lambda data, error: self.capture_received(key, data, error), data={})
 
-    def capture_received(self, data, error):
+    def capture_received(self, camera_id, data, error):
+        if camera_id != self.camera.currentData():
+            return
         if error or not isinstance(data, dict) or not data.get("id"):
             self.status.setText(error or "Свежий кадр недоступен.")
             return
         self.status.setText("Запрошен свежий кадр…")
-        self.poll_capture(data["id"], monotonic() + 30)
+        self.poll_capture(camera_id, data["id"], monotonic() + 30)
 
-    def poll_capture(self, request_id, deadline):
+    def poll_capture(self, camera_id, request_id, deadline):
+        if camera_id != self.camera.currentData():
+            return
+
         def finish(data, error):
+            if camera_id != self.camera.currentData():
+                return
             stage = (data or {}).get("status")
             if not error and stage == "done" and data.get("frame_id"):
                 self.status.setText("Кадр получен и поставлен на анализ.")
                 self.show_frame(data["frame_id"])
             elif not error and stage in ("queued", "running") and monotonic() < deadline:
-                QTimer.singleShot(500, self, lambda: self.poll_capture(request_id, deadline))
+                QTimer.singleShot(500, self, lambda: self.poll_capture(camera_id, request_id, deadline))
             else:
                 self.status.setText(error or "Не удалось получить свежий кадр.")
         self.api.request("GET", "/captures/" + quote(request_id, safe=""), finish)
@@ -164,10 +173,14 @@ class Monitoring(QWidget):
         if frame := item.get("frame"):
             finding = [{"bbox_xyxy": item["bbox_xyxy"], "state": "uncertain"}] if item.get("bbox_xyxy") else []
             self.show_frame(frame["id"], finding)
+        else:
+            self.frame_revision += 1
+            self.preview.show_image()
 
     def show_frame(self, frame_id, findings=()):
         self.frame_revision += 1
         revision = self.frame_revision
+        self.preview.show_image()
 
         def loaded(image, error):
             if revision != self.frame_revision:
@@ -179,7 +192,10 @@ class Monitoring(QWidget):
             buffer.setData(image)
             buffer.open(QIODevice.OpenModeFlag.ReadOnly)
             pixmap = self.decode_image(QImageReader(buffer))
-            self.preview.show_image(pixmap, findings)
+            if pixmap is None:
+                self.problem.setText("Не удалось прочитать кадр.")
+            else:
+                self.preview.show_image(pixmap, findings)
 
         self.api.request("GET", "/frames/" + quote(frame_id, safe="") + "/image", loaded, binary=True)
 

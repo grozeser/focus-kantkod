@@ -57,6 +57,7 @@ class CameraMonitor:
         self.decoder = decoder
         self.validate_image = validate_image
         self.sources = {}
+        self.invalid_sources = set()
         self.due = {}
         self.failures = {}
         self.tasks = {}
@@ -76,7 +77,10 @@ class CameraMonitor:
             except ValueError:
                 valid = False
             if not valid:
-                raise RuntimeError("Invalid RTSP source in cameras.json")
+                self.invalid_sources.add(camera.id)
+                self.sources.pop(camera.id, None)
+                continue
+            self.invalid_sources.discard(camera.id)
             self.sources[camera.id] = source
 
     def camera_view(self, row):
@@ -85,7 +89,7 @@ class CameraMonitor:
     def configure(self, camera_id, patch: CameraPatch):
         before = self.store.camera(camera_id)
         if patch.monitoring and camera_id not in self.sources:
-            raise StoreError("camera_source_unconfigured")
+            raise StoreError(self.source_error(camera_id))
         self.store.configure_camera(camera_id, patch.interval_seconds, patch.monitoring)
         if patch.monitoring is False:
             if pending := self.requests.pop(camera_id, None):
@@ -102,7 +106,7 @@ class CameraMonitor:
     def request(self, camera_id):
         self.store.camera(camera_id)
         if camera_id not in self.sources:
-            raise StoreError("camera_source_unconfigured")
+            raise StoreError(self.source_error(camera_id))
         if active := self.active_requests.get(camera_id) or self.requests.get(camera_id):
             return active
         if len(self.results) >= 500:
@@ -115,6 +119,9 @@ class CameraMonitor:
         self.requests[camera_id] = request
         self.results[request] = {"id": request, "status": "queued"}
         return request
+
+    def source_error(self, camera_id):
+        return "invalid_rtsp_source" if camera_id in self.invalid_sources else "camera_source_unconfigured"
 
     def request_status(self, request_id):
         if request_id not in self.results:

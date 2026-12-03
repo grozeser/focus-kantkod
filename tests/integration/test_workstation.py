@@ -79,6 +79,20 @@ def test_smoke_waits_for_the_model_terminal_status(monkeypatch, status, exit_cod
     assert launcher.smoke_check("http://127.0.0.1:8765/api/v1", "test-token") == exit_code
 
 
+def test_queue_retries_a_busy_database_without_waiting(tmp_path, payload):
+    store = Store(tmp_path / "profile")
+    store.initialize([])
+    staged = payload / "demo" / "07-clear.png"
+    frame_id = store.put_frame(staged, ".png", staged.name, None, None, 128, 88)
+    job_id = store.submit(frame_id)
+    with store.connect(write=True):
+        before = time.monotonic()
+        assert store.claim("test-model") is None
+        assert time.monotonic() - before < 1
+        assert store.job(job_id)["status"] == "queued"
+    assert store.claim("test-model")["job_id"] == job_id
+
+
 def patch(api, incident_id, action, **fields):
     response = api.patch(API + f"/incidents/{incident_id}", json={"action": action, **fields})
     assert response.status_code == 200, response.text

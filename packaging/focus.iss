@@ -11,19 +11,16 @@ AppId={{1C929E50-1BD1-4781-ADD1-96B054F9EA73}
 AppName=Focus API Preview
 DefaultDirName={localappdata}\Programs\Focus API Preview
 UninstallDisplayName=Focus API Preview
-CreateUninstallRegKey=RegisterPreview
 #elif defined(VisionPreviewBuild)
 AppId={{04C7548E-17B0-4498-8274-FCCD0996CC5E}
 AppName=Focus Vision Preview
 DefaultDirName={localappdata}\Programs\Focus Vision Preview
 UninstallDisplayName=Focus Vision Preview
-CreateUninstallRegKey=RegisterPreview
 #elif defined(WorkstationPreviewBuild)
 AppId={{629802A7-A546-4E97-A257-8FF75665C481}
 AppName=Focus Workstation Preview
 DefaultDirName={localappdata}\Programs\Focus Workstation Preview
 UninstallDisplayName=Focus Workstation Preview
-CreateUninstallRegKey=RegisterPreview
 #else
 AppId={{5914A91A-CCB6-430C-8C3B-EE18C7B26AAE}
 AppName=Focus
@@ -31,6 +28,7 @@ DefaultDirName={localappdata}\Programs\Focus
 #endif
 
 AppVersion={#AppVersion}
+CreateUninstallRegKey=RegisterInstall
 DefaultGroupName=Focus
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -57,19 +55,17 @@ Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 
 [Icons]
 #ifdef ProbeBuild
-Name: "{autoprograms}\Focus API Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock --backend-only"; WorkingDir: "{app}"; Check: RegisterPreview
+Name: "{autoprograms}\Focus API Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock --backend-only"; WorkingDir: "{app}"; Check: RegisterInstall
 #elif defined(VisionPreviewBuild)
-Name: "{autoprograms}\Focus Vision Preview"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterPreview
+Name: "{autoprograms}\Focus Vision Preview"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
 #elif defined(WorkstationPreviewBuild)
-Name: "{autoprograms}\Focus Workstation Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterPreview
+Name: "{autoprograms}\Focus Workstation Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
 #else
-Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
 #endif
 
-#if defined(ProbeBuild) || defined(VisionPreviewBuild) || defined(WorkstationPreviewBuild)
 [Code]
-function RegisterPreview: Boolean;
+function RegisterInstall: Boolean;
 begin
   Result := ExpandConstant('{param:LOCALTEST|0}') <> '1';
 end;
-#endif

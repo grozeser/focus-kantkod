@@ -6,7 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from desktop.api import RemoteApi
 from desktop.demo import DemoApi
 from desktop.domain import CITY_TIME, hotspot_rows, priority, same_observation
+from desktop.monitoring import Monitoring
 from desktop.window import FocusWindow, FramePreview, ROLE, display_time
 from desktop.yandex_map import ROOT, YandexMap
 
@@ -73,6 +74,31 @@ class DesktopTests(unittest.TestCase):
     def test_api_never_uses_a_proxy_for_local_credentials(self):
         api = RemoteApi("http://127.0.0.1:8765", "test-token")
         self.assertEqual(api.network.proxy().type(), QNetworkProxy.ProxyType.NoProxy)
+
+    def test_monitor_discards_frame_when_its_review_or_camera_is_no_longer_selected(self):
+        api, decode = Mock(), Mock()
+        preview = FramePreview()
+        preview.show_image = Mock(wraps=preview.show_image)
+        monitor = Monitoring(api, preview, decode, Mock())
+        self.addCleanup(monitor.close)
+        monitor.reviews = {"warning": {"frame": {"id": "first-frame"}}}
+        monitor.review.addItem("Выберите сигнал", "")
+        monitor.review.addItem("Предупреждение", "warning")
+        monitor.review.setCurrentIndex(1)
+        receive_frame = api.request.call_args.args[2]
+        monitor.review.setCurrentIndex(0)
+        receive_frame(b"old frame", None)
+        decode.assert_not_called()
+        preview.show_image.assert_called_with()
+
+        monitor.camera.addItem("Камера 1", "first")
+        monitor.camera.addItem("Камера 2", "second")
+        api.request.reset_mock()
+        monitor.capture()
+        receive_capture = api.request.call_args.args[2]
+        monitor.camera.setCurrentIndex(1)
+        receive_capture({"id": "old-capture"}, None)
+        api.request.assert_called_once()
 
     def test_seeded_four_classes_and_persistence(self):
         rows, error = request(self.demo, "GET", "/incidents")

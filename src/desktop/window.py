@@ -11,8 +11,10 @@ from PySide6.QtWidgets import (
     QMainWindow, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+
 from .domain import (
-    ACTIONS, CATEGORIES, CLASS_CATEGORIES, CLASSES, CLOSED, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
+    ACTIONS, CATEGORIES, CLASS_CATEGORIES, CLASSES, CLOSED,
     PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, priority,
 )
 from .report import HotspotReport, fill_options

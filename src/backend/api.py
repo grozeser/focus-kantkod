@@ -19,6 +19,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from PIL import Image, UnidentifiedImageError
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
+from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+
 from .capture import CameraMonitor, RtspDecoder
 from .models import (
     API_VERSION, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, CaptureStatus, ClassId, Frame,
@@ -29,14 +31,13 @@ from .runtime import AnalysisError, Runtime, profile_lock, read_json
 from .store import Store, StoreError, frame_view
 
 LOGGER = logging.getLogger(__name__)
-MAX_FILE_BYTES = 20 * 1024 * 1024
-MAX_PIXELS = 24_000_000
 FORMATS = {"PNG": ".png", "JPEG": ".jpg"}
 MESSAGES = {
     "unauthorized": (401, "Требуется ключ текущего сеанса."),
     "not_found": (404, "Объект не найден."),
     "camera_not_found": (404, "Камера не найдена."),
     "camera_source_unconfigured": (409, "Для камеры не настроен разрешённый RTSP-адрес."),
+    "invalid_rtsp_source": (409, "В настройках камеры указан некорректный RTSP-адрес."),
     "capture_busy": (409, "Очередь ручного захвата заполнена."),
     "evidence_not_found": (404, "Подтверждённый фрагмент пока отсутствует."),
     "invalid_image": (422, "Файл повреждён или имеет неподдерживаемый формат. Нужен JPG или PNG."),
@@ -66,7 +67,7 @@ def image_dimensions(path):
                 if extension is None or getattr(image, "is_animated", False):
                     raise StoreError("invalid_image")
                 width, height = image.size
-                if width * height > MAX_PIXELS:
+                if width * height > MAX_IMAGE_PIXELS:
                     raise StoreError("image_too_large")
                 image.verify()
             with Image.open(path) as image:
@@ -130,8 +131,11 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
             monitor.load_sources(cameras)
             store.initialize(cameras)
             for camera in store.cameras():
-                if camera["monitoring"] and camera["id"] not in monitor.sources:
-                    store.connection(camera["id"], "unavailable", "camera_source_unconfigured")
+                camera_id = camera["id"]
+                if camera_id in monitor.invalid_sources:
+                    store.connection(camera_id, "unavailable", "invalid_rtsp_source")
+                elif camera["monitoring"] and camera_id not in monitor.sources:
+                    store.connection(camera_id, "unavailable", "camera_source_unconfigured")
             runtime.start()
             tasks = [asyncio.create_task(worker) for worker in (work_queue(store, runtime), monitor.run())]
             try:
@@ -171,7 +175,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                 length = "0"
             if not length.isascii() or not length.isdecimal() or len(length) > 9:
                 return error_response("invalid_request")
-            if int(length) > MAX_FILE_BYTES + 65536:
+            if int(length) > MAX_IMAGE_BYTES + 65536:
                 return error_response("image_too_large")
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
@@ -232,7 +236,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
             with staged.open("wb") as target:
                 while chunk := file.file.read(1024 * 1024):
                     size += len(chunk)
-                    if size > MAX_FILE_BYTES:
+                    if size > MAX_IMAGE_BYTES:
                         raise StoreError("image_too_large")
                     target.write(chunk)
             extension, width, height = image_dimensions(staged)

@@ -133,8 +133,8 @@ class Store:
         self.database = root / "focus.sqlite3"
 
     @contextmanager
-    def connect(self, *, write=False):
-        db = sqlite3.connect(self.database, timeout=5)
+    def connect(self, *, write=False, timeout=5):
+        db = sqlite3.connect(self.database, timeout=timeout)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         try:
@@ -256,16 +256,24 @@ class Store:
             return {**dict(row), "result": json.loads(row["result"]) if row["result"] else None}
 
     def claim(self, model_version):
-        with self.connect(write=True) as db:
-            row = db.execute(
-                """SELECT job.id AS job_id, frame.*, camera.zones FROM job
-                   JOIN frame ON frame.id=job.frame_id LEFT JOIN camera ON camera.id=frame.camera_id
-                   WHERE job.status='queued' ORDER BY job.submitted_at, job.id LIMIT 1"""
-            ).fetchone()
-            if row:
-                db.execute("UPDATE job SET status='running', model_version=? WHERE id=?",
-                           (model_version, row["job_id"]))
-            return row
+        with self.connect() as db:
+            if db.execute("SELECT 1 FROM job WHERE status='queued' LIMIT 1").fetchone() is None:
+                return None
+        try:
+            with self.connect(write=True, timeout=0) as db:
+                row = db.execute(
+                    """SELECT job.id AS job_id, frame.*, camera.zones FROM job
+                       JOIN frame ON frame.id=job.frame_id LEFT JOIN camera ON camera.id=frame.camera_id
+                       WHERE job.status='queued' ORDER BY job.submitted_at, job.id LIMIT 1"""
+                ).fetchone()
+                if row:
+                    db.execute("UPDATE job SET status='running', model_version=? WHERE id=?",
+                               (model_version, row["job_id"]))
+                return row
+        except sqlite3.OperationalError as error:
+            if (getattr(error, "sqlite_errorcode", 0) & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            return None
 
     def fail(self, job_id, code):
         with self.connect(write=True) as db:
