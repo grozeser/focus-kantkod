@@ -1,0 +1,91 @@
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from urllib.error import URLError
+
+from PIL import Image
+
+from src.vision import adapter
+
+
+class VisionAdapterTest(unittest.TestCase):
+    def setUp(self):
+        scratch = self.enterContext(TemporaryDirectory())
+        self.image = Path(scratch) / "frame.png"
+        Image.new("RGB", (200, 100)).save(self.image)
+        self.enterContext(patch.dict(os.environ, {
+            "FOCUS_LLAMA_URL": "http://127.0.0.1:8080", "FOCUS_LLAMA_TOKEN": "fixture",
+        }))
+
+    def test_remaps_boxes_and_keeps_findings_in_mixed_visibility(self):
+        visible = adapter.ModelResponse.model_validate({"findings": [{
+            "class_id": "flooding", "state": "detected", "evidence": "На дороге вода",
+            "bbox_xyxy": [100, 200, 900, 600],
+        }], "warnings": []})
+        dark = adapter.ModelResponse.model_validate({"findings": [], "warnings": [{
+            "reason_code": "dark", "reason": "Недостаточно света", "bbox_xyxy": None,
+        }]})
+        with patch.object(adapter, "ask_engine", side_effect=[visible, dark]) as call:
+            result = adapter.analyze(self.image, {"road": [20, 10, 120, 60], "sidewalk": [120, 0, 200, 50]})
+        self.assertEqual(call.call_args_list[0].args[1].size, (100, 50))
+        self.assertEqual(result["frame_status"], "insufficient_view")
+        self.assertEqual(result["findings"][0]["bbox_xyxy"], [30, 20, 110, 40])
+        self.assertEqual(result["findings"][0]["zone_id"], "road")
+        self.assertEqual(result["warnings"][0]["zone_id"], "sidewalk")
+
+    def test_rejects_bad_zone_before_any_request(self):
+        with patch.object(adapter, "ask_engine") as call:
+            with self.assertRaises(adapter.AnalysisError) as failure:
+                adapter.analyze(self.image, {"road": [0, 0, 201, 100]})
+            call.assert_not_called()
+        self.assertEqual(failure.exception.code, "invalid_zones")
+
+    def test_rejects_non_local_endpoint(self):
+        with patch.dict(os.environ, {"FOCUS_LLAMA_URL": "http://192.0.2.1:8080"}):
+            with self.assertRaises(adapter.AnalysisError) as failure:
+                adapter.analyze(self.image, {})
+        self.assertEqual(failure.exception.code, "engine_unavailable")
+
+    def test_rejects_http_timeout(self):
+        with patch.object(adapter, "build_opener") as opener:
+            opener.return_value.open.side_effect = URLError(TimeoutError())
+            with self.assertRaises(adapter.AnalysisError) as failure:
+                adapter.analyze(self.image, {})
+        self.assertEqual(failure.exception.code, "analysis_timeout")
+
+    def test_invalid_engine_json_and_boxes(self):
+        invalid = [
+            "broken", '{"findings": [], "warnings": [], "class": "other"}',
+            json.dumps({"findings": [{
+                "class_id": "unknown", "state": "detected", "evidence": "fixture", "bbox_xyxy": [0, 0, 1, 1],
+            }], "warnings": []}),
+            json.dumps({"findings": [{
+                "class_id": "flooding", "state": "detected", "evidence": "fixture", "bbox_xyxy": [10, 0, 1, 1],
+            }], "warnings": []}),
+        ]
+        for content in invalid:
+            with self.subTest(content=content), patch.object(adapter, "build_opener") as opener:
+                response = opener.return_value.open.return_value.__enter__.return_value
+                response.read.return_value = json.dumps({
+                    "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                }).encode()
+                with self.assertRaises(adapter.AnalysisError) as failure:
+                    adapter.analyze(self.image, {})
+                self.assertEqual(failure.exception.code, "invalid_model_response")
+
+    def test_readable_negative_and_request_contract(self):
+        with patch.object(adapter, "build_opener") as opener:
+            request = opener.return_value.open
+            response = request.return_value.__enter__.return_value
+            response.read.return_value = json.dumps({
+                "choices": [{"message": {"content": '{"findings":[],"warnings":[]}'}}],
+            }).encode()
+            self.assertEqual(adapter.analyze(self.image, {}),
+                             {"frame_status": "no_findings", "findings": [], "warnings": []})
+        sent = request.call_args.args[0]
+        self.assertEqual(sent.full_url, "http://127.0.0.1:8080/v1/chat/completions")
+        self.assertEqual(sent.get_header("Authorization"), "Bearer fixture")
+        self.assertEqual(json.loads(sent.data)["response_format"]["type"], "json_schema")
