@@ -1,0 +1,254 @@
+from datetime import datetime, timezone
+from enum import StrEnum
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, model_validator
+
+API_VERSION = "0.2.0"
+APP_VERSION = "0.2.0"
+SCHEMA_VERSION = 2
+Interval = Annotated[int, Field(ge=1, le=3600)]
+Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]
+Zone = Annotated[str, Field(min_length=1, max_length=100)]
+Reason = Literal["insufficient_view", "dark", "blurred", "obstructed", "distant", "uncertain_object"]
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+class ClassId(StrEnum):
+    open_manhole = "open_manhole"
+    flooding = "flooding"
+    overflowing_container = "overflowing_container"
+    road_damage = "road_damage"
+
+
+class Status(StrEnum):
+    review = "review"
+    confirmed = "confirmed"
+    assigned = "assigned"
+    closed = "closed"
+    rejected = "rejected"
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Geo(Input):
+    latitude: Annotated[float, Field(ge=-90, le=90)]
+    longitude: Annotated[float, Field(ge=-180, le=180)]
+
+
+class CameraView(Input):
+    id: Annotated[str, Field(min_length=1, max_length=100)]
+    name: Annotated[str, Field(min_length=1, max_length=200)]
+    location: Geo | None = None
+    area: Annotated[str, Field(max_length=200)] | None = None
+
+
+class Camera(CameraView):
+    zones: dict = Field(default_factory=dict)
+    interval_seconds: Interval = 30
+    rtsp_url: SecretStr | None = None
+
+
+class CameraState(CameraView):
+    interval_seconds: Interval
+    monitoring: bool
+    source_configured: bool
+    connection_status: Literal["idle", "connecting", "online", "unavailable"]
+    last_frame_at: AwareDatetime | None
+    last_frame_id: UUID | None
+    last_job_id: UUID | None
+    error_code: str | None
+    skipped_frames: int
+
+
+class CameraPatch(Input):
+    interval_seconds: Interval | None = None
+    monitoring: bool | None = None
+
+    @model_validator(mode="after")
+    def require_change(self):
+        if not self.model_fields_set or any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("one or more non-null settings are required")
+        return self
+
+
+class CaptureReceipt(BaseModel):
+    id: UUID
+
+
+class VisionWarning(Input):
+    reason_code: Reason
+    reason: Annotated[str, Field(min_length=1, max_length=1000)]
+    zone_id: Zone | None = None
+    bbox_xyxy: Box | None = None
+
+
+class VisionFinding(Input):
+    class_id: ClassId
+    bbox_xyxy: Box
+    state: Literal["detected", "uncertain"]
+    evidence: Annotated[str, Field(min_length=1, max_length=1000)]
+    zone_id: Zone | None = None
+
+
+class VisionResult(Input):
+    frame_status: Literal["findings_present", "no_findings", "insufficient_view"]
+    findings: Annotated[list[VisionFinding], Field(max_length=100)]
+    warnings: Annotated[list[VisionWarning], Field(max_length=100)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def consistent_status(self):
+        if self.frame_status != "insufficient_view" and (
+            bool(self.findings) != (self.frame_status == "findings_present")
+        ):
+            raise ValueError("frame_status and findings disagree")
+        if self.frame_status == "no_findings" and self.warnings:
+            raise ValueError("a clear frame cannot contain warnings")
+        return self
+
+
+class Health(BaseModel):
+    app_version: str = APP_VERSION
+    api_version: str = API_VERSION
+    schema_version: int = SCHEMA_VERSION
+    model_version: str | None
+    mode: Literal["mock", "real"]
+    status: Literal["starting", "ready", "unavailable"]
+    error_code: str | None = None
+
+
+class FrameReceipt(BaseModel):
+    id: UUID
+
+
+class Frame(FrameReceipt):
+    camera_id: str | None
+    filename: str
+    captured_at: AwareDatetime | None
+    imported_at: AwareDatetime
+    received_at: AwareDatetime | None
+    width: int
+    height: int
+    image_url: str
+
+
+class JobRequest(Input):
+    frame_id: UUID
+
+
+class JobReceipt(BaseModel):
+    id: UUID
+
+
+class Job(JobReceipt):
+    frame_id: UUID
+    status: Literal["queued", "running", "done", "failed"]
+    model_version: str | None
+    result: VisionResult | None
+    error_code: str | None
+
+
+class IncidentPatch(Input):
+    action: Literal["confirm", "reject", "edit", "assign", "close", "split"]
+    class_id: ClassId | None = None
+    location: Geo | None = None
+    service: Annotated[str, Field(min_length=1, max_length=120, pattern=r"\S")] | None = None
+    finding_id: UUID | None = None
+    comment: Annotated[str, Field(max_length=1000)] = ""
+
+    @model_validator(mode="after")
+    def action_fields(self):
+        required = {
+            "edit": {"class_id", "location"}, "assign": {"service"}, "split": {"finding_id"},
+        }.get(self.action, set())
+        supplied = self.model_fields_set - {"action", "comment"}
+        if not supplied <= required or (required and not supplied):
+            raise ValueError("fields do not match action")
+        if any(getattr(self, field) is None for field in supplied):
+            raise ValueError("action fields cannot be null")
+        return self
+
+
+class IncidentSummary(BaseModel):
+    id: UUID
+    camera_id: str | None
+    class_id: ClassId
+    status: Status
+    location: Geo | None
+    location_source: Literal["camera", "operator"] | None
+    service: str | None
+    first_seen: AwareDatetime
+    last_seen: AwareDatetime
+    observations: int
+
+
+class Observation(BaseModel):
+    id: UUID
+    class_id: ClassId
+    bbox_xyxy: Box | None
+    state: Literal["detected", "uncertain", "manual"]
+    evidence: str
+    frame: Frame
+    observed_at: AwareDatetime
+    model_version: str
+
+
+class ReviewItem(BaseModel):
+    id: UUID
+    camera_id: str | None
+    status: Literal["open", "processed"]
+    reason_code: Reason
+    reason: str
+    zone_id: str | None
+    bbox_xyxy: Box | None
+    frame: Frame
+    first_seen: AwareDatetime
+    last_seen: AwareDatetime
+    observations: int
+    incident_id: UUID | None
+    handled_at: AwareDatetime | None
+    comment: str | None
+
+
+class ReviewPatch(Input):
+    action: Literal["process", "create_incident"]
+    class_id: ClassId | None = None
+    comment: Annotated[str, Field(max_length=1000)] = ""
+
+    @model_validator(mode="after")
+    def require_class(self):
+        if (self.action == "create_incident") != (self.class_id is not None):
+            raise ValueError("provide a class only when creating an incident")
+        return self
+
+
+class IncidentEvent(BaseModel):
+    action: str
+    at: AwareDatetime
+    comment: str
+    previous: IncidentSummary | None
+    current: IncidentSummary
+    related_incident_id: UUID | None = None
+
+
+class Incident(IncidentSummary):
+    findings: list[Observation]
+    history: list[IncidentEvent]
+    evidence_finding_id: UUID | None
+    evidence_url: str | None
+    split_incident_id: UUID | None = None
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+
+
+class ApiError(BaseModel):
+    detail: ErrorDetail

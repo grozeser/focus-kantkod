@@ -1,0 +1,230 @@
+import asyncio
+import io
+import json
+import runpy
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+import yaml
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from src.backend.api import create_app
+from src.backend.models import Job, VisionResult
+from src.backend.runtime import AnalysisError, Runtime
+from src.backend.store import Store
+
+ROOT = Path(__file__).resolve().parents[2]
+API = "/api/v1"
+HEADERS = {"Authorization": "Bearer integration-token"}
+CAPTURE = "2026-12-03T12:00:00+02:00"
+
+
+@pytest.fixture
+def payload(tmp_path):
+    path = tmp_path / "payload"
+    generate = runpy.run_path(str(ROOT / "packaging" / "make_demo.py"))["make_demo"]
+    generate(path / "demo")
+    return path
+
+
+def client(path, payload, *, mock=True, ffmpeg=None):
+    return TestClient(create_app(path, payload, "integration-token", mock=mock, ffmpeg=ffmpeg), headers=HEADERS)
+
+
+def upload(api, payload, name, *, camera="demo-1", captured=CAPTURE):
+    data = {"captured_at": captured} if captured is not None else {}
+    if camera is not None:
+        data["camera_id"] = camera
+    response = api.post(API + "/frames", data=data, files={
+        "file": (name + ".png", (payload / "demo" / (name + ".png")).read_bytes(), "image/png"),
+    })
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def submit(api, frame_id):
+    response = api.post(API + "/jobs", json={"frame_id": frame_id})
+    assert response.status_code == 202, response.text
+    return response.json()["id"]
+
+
+def wait_job(api, job_id):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        response = api.get(API + f"/jobs/{job_id}")
+        assert response.is_success, response.text
+        result = response.json()
+        if result["status"] in {"done", "failed"}:
+            return result
+        time.sleep(0.025)
+    pytest.fail("Analysis job did not complete")
+
+
+def patch(api, incident_id, action, **fields):
+    response = api.patch(API + f"/incidents/{incident_id}", json={"action": action, **fields})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_import_rejects_invalid_content_and_unknown_camera(tmp_path, payload):
+    with client(tmp_path / "профиль", payload) as api:
+        assert api.get(API + "/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        assert api.get(API + "/health").json()["mode"] == "mock"
+        invalid = api.post(API + "/frames", files={"file": ("fake.png", b"bad", "image/png")})
+        assert invalid.status_code == 422
+        assert invalid.json()["detail"]["code"] == "invalid_image"
+        exam = (payload / "demo" / "07-clear.png").read_bytes()
+        unknown = api.post(API + "/frames", data={"camera_id": "absent"}, files={"file": ("frame", exam)})
+        assert unknown.status_code == 404
+        assert api.get(API + "/frames/not-a-uuid/image").status_code == 422
+        assert not list((tmp_path / "профиль" / "frames").iterdir())
+
+
+def test_operator_flow_merges_splits_and_survives_restart(tmp_path, payload):
+    root = tmp_path / "профиль"
+    with client(root, payload) as api:
+        first = upload(api, payload, "02-flooding")
+        repeat = upload(api, payload, "03-flooding-repeat", captured="2026-12-03T10:00:25Z")
+        adjacent = upload(api, payload, "04-flooding-adjacent")
+        for frame_id in (first, repeat, adjacent, first):
+            assert wait_job(api, submit(api, frame_id))["status"] == "done"
+        items = api.get(API + "/incidents", params={"class_id": "flooding", "camera_id": "demo-1"}).json()
+        assert sorted(item["observations"] for item in items) == [1, 2]
+        incident_id = next(item["id"] for item in items if item["observations"] == 2)
+        wrong_transition = api.patch(API + f"/incidents/{incident_id}", json={"action": "close"})
+        assert wrong_transition.status_code == 409
+        confirmed = patch(api, incident_id, "confirm", comment="Проверено")
+        crop = api.get(confirmed["evidence_url"])
+        assert Image.open(io.BytesIO(crop.content)).size == (56, 16)
+        assert confirmed["location_source"] == "camera"
+        moved = patch(api, incident_id, "split", finding_id=confirmed["evidence_finding_id"])
+        assert moved["observations"] == 1
+        assert moved["evidence_finding_id"] != confirmed["evidence_finding_id"]
+        assert moved["split_incident_id"]
+        patch(api, incident_id, "edit", class_id="road_damage", location={"latitude": 54.71, "longitude": 20.5})
+        patch(api, incident_id, "assign", service="Дорожная служба")
+        patch(api, incident_id, "close", comment="Устранено")
+        rejected = patch(api, moved["split_incident_id"], "reject")
+        assert rejected["status"] == "rejected"
+    with client(root, payload) as api:
+        incident = api.get(API + f"/incidents/{incident_id}").json()
+        assert incident["status"] == "closed"
+        assert incident["findings"][0]["class_id"] == "flooding"
+        assert incident["location_source"] == "operator"
+        assert [event["action"] for event in incident["history"]] == [
+            "created", "confirm", "split", "edit", "assign", "close",
+        ]
+        frame = incident["findings"][0]["frame"]
+        assert api.get(frame["image_url"]).content == (payload / "demo" / "03-flooding-repeat.png").read_bytes()
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("01-open-manhole", "open_manhole"),
+    ("02-flooding", "flooding"),
+    ("05-container", "overflowing_container"),
+    ("06-road-damage", "road_damage"),
+    ("07-clear", "no_findings"),
+    ("08-poor-visibility", "insufficient_view"),
+])
+def test_mock_fixture_results(tmp_path, payload, name, expected):
+    with client(tmp_path / "profile", payload) as api:
+        frame = upload(api, payload, name, camera=None, captured=None)
+        job = wait_job(api, submit(api, frame))
+        result = job["result"]
+        actual = result["findings"][0]["class_id"] if result["findings"] else result["frame_status"]
+        assert actual == expected
+        if result["findings"]:
+            assert api.get(API + "/incidents").json()[0]["location"] is None
+
+
+def test_active_job_is_idempotent_across_concurrent_requests(tmp_path, payload, monkeypatch):
+    released = threading.Event()
+    original = Runtime.analyze
+
+    async def delayed_analyze(self, *args):
+        await asyncio.to_thread(released.wait, 10)
+        return await original(self, *args)
+
+    monkeypatch.setattr(Runtime, "analyze", delayed_analyze)
+    with client(tmp_path / "profile", payload) as api:
+        frame = upload(api, payload, "02-flooding")
+        try:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                ids = list(pool.map(lambda _: submit(api, frame), range(12)))
+            assert len(set(ids)) == 1
+        finally:
+            released.set()
+        assert wait_job(api, ids[0])["status"] == "done"
+
+
+def test_interrupted_job_and_missing_real_model(tmp_path, payload):
+    root = tmp_path / "profile"
+    with client(root, payload) as api:
+        frame = upload(api, payload, "07-clear", camera=None)
+    store = Store(root)
+    interrupted = store.submit(frame)
+    assert store.claim("fixture-1")["job_id"] == interrupted
+    with client(root, payload, mock=False) as api:
+        assert api.get(API + "/health").json()["error_code"] == "model_files_unavailable"
+        assert wait_job(api, interrupted)["error_code"] == "analysis_interrupted"
+        retry = submit(api, frame)
+        assert retry != interrupted
+        assert wait_job(api, retry)["error_code"] == "model_files_unavailable"
+        assert api.get(API + f"/frames/{frame}/image").is_success
+
+
+def test_hung_adapter_is_terminated(tmp_path, monkeypatch):
+    import src.backend.runtime as runtime_module
+
+    image = tmp_path / "frame.png"
+    image.touch()
+    runtime = Runtime(mock=False, payload=tmp_path, timeout=0.2)
+    runtime.adapter = "ignored"
+    runtime.engine_url = "http://127.0.0.1:1"
+    runtime.engine_key = "mock"
+    runtime.model_version = "fixture"
+    monkeypatch.setattr(runtime_module, "child_command",
+                        lambda *_: [sys.executable, "-c", "import time; time.sleep(30)"])
+    with pytest.raises(AnalysisError) as raised:
+        asyncio.run(runtime.analyze(image, {}, 100, 100))
+    assert raised.value.code == "analysis_timeout"
+
+
+def test_adapter_subprocess_receives_unicode_path_zones_and_engine_settings(tmp_path, monkeypatch):
+    (tmp_path / "fixture_adapter.py").write_text(
+        "from os import environ\n"
+        "def analyze(path, zones):\n"
+        "    assert path.name == '\u043a\u0430\u0434\u0440.png' and path.is_file()\n"
+        "    assert zones == {'name': '\u0434\u043e\u0440\u043e\u0433\u0430'}\n"
+        "    assert environ['FOCUS_LLAMA_URL'] == 'http://127.0.0.1:1'\n"
+        "    assert environ['FOCUS_LLAMA_TOKEN'] == 'test-key'\n"
+        "    assert environ['FOCUS_MODEL_VERSION'] == 'fixture'\n"
+        "    return {'frame_status': 'no_findings', 'findings': []}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    image = tmp_path / "кадр.png"
+    image.touch()
+    runtime = Runtime(mock=False, payload=tmp_path)
+    runtime.adapter = "fixture_adapter:analyze"
+    runtime.engine_url = "http://127.0.0.1:1"
+    runtime.engine_key = "test-key"
+    runtime.model_version = "fixture"
+    result = asyncio.run(runtime.analyze(image, {"name": "дорога"}, 100, 100))
+    assert result.frame_status == "no_findings"
+
+
+def test_contract_matches_api_and_examples(tmp_path):
+    checked_in = yaml.safe_load((ROOT / "contracts" / "openapi.yaml").read_text(encoding="utf-8"))
+    checked_in.pop("servers")
+    assert checked_in == create_app(tmp_path, tmp_path, "spec").openapi()
+    directory = ROOT / "contracts" / "examples"
+    for name in ("finding", "no-findings", "insufficient-view"):
+        VisionResult.model_validate_json((directory / (name + ".json")).read_text(encoding="utf-8"))
+    for example in json.loads((directory / "jobs.json").read_text(encoding="utf-8")):
+        Job.model_validate(example)

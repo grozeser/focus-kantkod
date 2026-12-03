@@ -1,0 +1,10 @@
+[
+  {
+    "id": "rtsp-demo",
+    "name": "Локальный RTSP-стенд",
+    "location": null,
+    "interval_seconds": 30,
+    "rtsp_url": "rtsp://127.0.0.1:8554/focus",
+    "zones": {"road": [0, 0, 128, 88]}
+  }
+]

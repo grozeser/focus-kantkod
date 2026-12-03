@@ -1,0 +1,11 @@
+{
+  "frame_status": "findings_present",
+  "findings": [
+    {"class_id": "flooding", "bbox_xyxy": [21, 52, 77, 68], "state": "detected",
+     "evidence": "На проезжей части видно скопление воды."}
+  ],
+  "warnings": [
+    {"reason_code": "obstructed", "reason": "Припаркованная машина закрывает тротуар.",
+     "zone_id": "sidewalk", "bbox_xyxy": [88, 24, 119, 65]}
+  ]
+}

@@ -1,0 +1,218 @@
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import ProxyHandler, Request, build_opener
+
+from pydantic import ValidationError
+
+from .models import Health, VisionResult
+
+LOGGER = logging.getLogger(__name__)
+MOCK_VERSION = "fixture-1"
+MANIFEST_FILES = ("engine", "model", "projector")
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def payload_manifest(root):
+    manifest = read_json(root / "model.json")
+    if not isinstance(manifest["version"], str) or not manifest["version"].strip():
+        raise ValueError("Missing model version")
+    for key in MANIFEST_FILES:
+        path = (root / manifest[key]).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
+            raise FileNotFoundError(key)
+        manifest[key] = path
+    if len({manifest[key] for key in MANIFEST_FILES}) != len(MANIFEST_FILES):
+        raise ValueError("Manifest files must be distinct")
+    return manifest
+
+
+def child_command(*arguments):
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *arguments]
+    return [sys.executable, "-m", "src.launcher", *arguments]
+
+
+def hidden_process_flags():
+    return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+@contextmanager
+def profile_lock(root: Path):
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".focus.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+class AnalysisError(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
+class Runtime:
+    def __init__(self, *, mock, payload, logs=None, timeout=90):
+        self.mock = mock
+        self.payload = payload
+        self.logs = logs
+        self.timeout = timeout
+        self.model_version = MOCK_VERSION if mock else None
+        self.status = "ready" if mock else "starting"
+        self.error_code = None
+        self.process = None
+        self.engine_url = None
+        self.engine_key = None
+        self.engine_started = None
+        self.startup_limit = 120
+
+    def start(self):
+        if self.mock:
+            return
+        try:
+            manifest = payload_manifest(self.payload)
+        except (OSError, ValueError, KeyError, TypeError):
+            self.status, self.error_code = "unavailable", "model_files_unavailable"
+            LOGGER.warning("Model payload is unavailable at %s", self.payload)
+            return
+        self.model_version = manifest["version"]
+        if not manifest.get("adapter", "src.vision.adapter:analyze"):
+            self.status, self.error_code = "unavailable", "vision_adapter_unavailable"
+            return
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.engine_url = f"http://127.0.0.1:{port}"
+        self.engine_key = secrets.token_urlsafe(32)
+        self.adapter = manifest.get("adapter", "src.vision.adapter:analyze")
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("LLAMA_ARG_") and key != "LLAMA_API_KEY"}
+        env["LLAMA_API_KEY"] = self.engine_key
+        try:
+            self.logs.mkdir(parents=True, exist_ok=True)
+            with (self.logs / "llama.log").open("wb") as log:
+                self.process = subprocess.Popen(
+                    [str(manifest["engine"]), "--host", "127.0.0.1", "--port", str(port),
+                     "--model", str(manifest["model"]), "--mmproj", str(manifest["projector"]),
+                     "--parallel", "1", "--ctx-size", "4096", "--no-webui"],
+                    cwd=manifest["engine"].parent, env=env, stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT, creationflags=hidden_process_flags(),
+                )
+            self.engine_started = time.monotonic()
+        except OSError:
+            LOGGER.exception("Failed to start llama-server")
+            self.status, self.error_code = "unavailable", "engine_start_failed"
+
+    def poll(self):
+        if self.process is None:
+            return
+        if self.process.poll() is not None:
+            self.status, self.error_code = "unavailable", "engine_exited"
+            return
+        if self.status == "ready":
+            return
+        opener = build_opener(ProxyHandler({}))
+        try:
+            with opener.open(self.engine_url + "/health", timeout=0.4) as response:
+                healthy = json.load(response).get("status") == "ok"
+            if healthy:
+                request = Request(self.engine_url + "/v1/models",
+                                  headers={"Authorization": "Bearer " + self.engine_key})
+                with opener.open(request, timeout=0.4) as response:
+                    if response.status == 200:
+                        self.status, self.error_code = "ready", None
+                        return
+        except (URLError, OSError, ValueError, AttributeError):
+            pass
+        if time.monotonic() - self.engine_started >= self.startup_limit:
+            self.stop()
+            self.status, self.error_code = "unavailable", "engine_start_timeout"
+
+    def health(self):
+        return Health(mode="mock" if self.mock else "real", status=self.status,
+                      model_version=self.model_version, error_code=self.error_code)
+
+    def stop(self):
+        process, self.process = self.process, None
+        if process is not None and process.poll() is None:
+            with suppress(ProcessLookupError):
+                process.terminate()
+            try:
+                process.wait(4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    def mock_result(self, image):
+        fixtures = self.payload / "demo" / "expected.json"
+        if fixtures.is_file():
+            with image.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            match = next((entry for entry in read_json(fixtures) if entry["sha256"] == digest), None)
+            if match:
+                return match["result"]
+        return {"frame_status": "no_findings", "findings": []}
+
+    async def analyze(self, image: Path, zones, width, height):
+        if not image.is_file():
+            raise AnalysisError("frame_unreadable")
+        try:
+            raw = (await asyncio.to_thread(self.mock_result, image) if self.mock
+                   else await self._call_adapter(image, zones))
+            result = VisionResult.model_validate(raw)
+            boxes = [item.bbox_xyxy for item in (*result.findings, *result.warnings)
+                     if item.bbox_xyxy is not None]
+            for left, top, right, bottom in boxes:
+                if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+                    raise AnalysisError("invalid_model_response")
+            return result
+        except (ValidationError, ValueError):
+            raise AnalysisError("invalid_model_response") from None
+        except OSError:
+            raise AnalysisError("frame_unreadable") from None
+
+    async def _call_adapter(self, image, zones):
+        env = os.environ.copy()
+        env.update(FOCUS_LLAMA_URL=self.engine_url, FOCUS_LLAMA_TOKEN=self.engine_key,
+                   FOCUS_MODEL_VERSION=self.model_version)
+        process = await asyncio.create_subprocess_exec(
+            *child_command("--vision-worker", self.adapter, str(image)),
+            env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, creationflags=hidden_process_flags(),
+        )
+        try:
+            raw, _ = await asyncio.wait_for(
+                process.communicate(json.dumps(zones, ensure_ascii=True).encode("ascii")), self.timeout
+            )
+        except TimeoutError:
+            raise AnalysisError("analysis_timeout") from None
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+        if process.returncode == 3:
+            raise AnalysisError("vision_adapter_unavailable")
+        if process.returncode != 0:
+            raise AnalysisError("analysis_failed")
+        return json.loads(raw)

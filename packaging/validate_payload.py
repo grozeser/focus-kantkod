@@ -1,0 +1,37 @@
+import hashlib
+import importlib
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.backend.runtime import MANIFEST_FILES, payload_manifest
+
+
+def validate(root: Path):
+    manifest = payload_manifest(root)
+    for key in MANIFEST_FILES:
+        with manifest[key].open("rb") as handle:
+            actual = hashlib.file_digest(handle, "sha256").hexdigest()
+        if manifest["sha256"].get(key, "").lower() != actual:
+            raise ValueError(f"Incorrect SHA-256 for {key}")
+    decoder = root / "ffmpeg" / "ffmpeg.exe"
+    with decoder.open("rb") as handle:
+        decoder_hash = hashlib.file_digest(handle, "sha256").hexdigest()
+    if manifest["sha256"].get("ffmpeg", "").lower() != decoder_hash:
+        raise ValueError("Incorrect SHA-256 for ffmpeg")
+    if not any(path.is_file() for path in (root / "licenses" / "ffmpeg").rglob("*")):
+        raise ValueError("Missing FFmpeg license and redistribution materials")
+    if set(root.rglob("*.gguf")) != {manifest["model"], manifest["projector"]}:
+        raise ValueError("Release must include exactly one model and projector")
+    for folder in ("licenses", "demo"):
+        if not any(path.is_file() for path in (root / folder).rglob("*")):
+            raise ValueError(f"Missing release files in {folder}/")
+    module, _, function = manifest.get("adapter", "src.vision.adapter:analyze").partition(":")
+    if not callable(getattr(importlib.import_module(module), function)):
+        raise ValueError("Vision adapter must be callable")
+    return module
+
+
+if __name__ == "__main__":
+    print(validate(Path(sys.argv[1]).resolve()))

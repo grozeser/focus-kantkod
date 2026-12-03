@@ -1,0 +1,543 @@
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from .models import Camera, IncidentPatch, ReviewPatch, SCHEMA_VERSION, Status, VisionResult, VisionWarning, utc_now
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS camera (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT, area TEXT, zones TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS frame (
+    id TEXT PRIMARY KEY, camera_id TEXT REFERENCES camera(id), filename TEXT NOT NULL,
+    storage_name TEXT NOT NULL UNIQUE, captured_at TEXT, imported_at TEXT NOT NULL,
+    width INTEGER NOT NULL, height INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job (
+    id TEXT PRIMARY KEY, frame_id TEXT NOT NULL REFERENCES frame(id), status TEXT NOT NULL,
+    submitted_at TEXT NOT NULL, model_version TEXT, result TEXT, error_code TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_job ON job(frame_id) WHERE status IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS queue_order ON job(status, submitted_at, id);
+CREATE INDEX IF NOT EXISTS jobs_by_frame ON job(frame_id, submitted_at, id);
+CREATE TABLE IF NOT EXISTS finding (
+    id TEXT PRIMARY KEY, frame_id TEXT NOT NULL REFERENCES frame(id),
+    job_id TEXT NOT NULL REFERENCES job(id), class_id TEXT NOT NULL,
+    bbox TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT NOT NULL, observed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS incident (
+    id TEXT PRIMARY KEY, camera_id TEXT REFERENCES camera(id), class_id TEXT NOT NULL,
+    status TEXT NOT NULL, location TEXT, location_source TEXT, service TEXT,
+    evidence_finding_id TEXT REFERENCES finding(id)
+);
+CREATE INDEX IF NOT EXISTS incident_camera_class ON incident(camera_id, class_id, status);
+CREATE TABLE IF NOT EXISTS incident_finding (
+    incident_id TEXT NOT NULL REFERENCES incident(id), finding_id TEXT PRIMARY KEY REFERENCES finding(id)
+);
+CREATE INDEX IF NOT EXISTS incident_findings ON incident_finding(incident_id);
+CREATE TABLE IF NOT EXISTS incident_event (
+    id INTEGER PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES incident(id), action TEXT NOT NULL,
+    at TEXT NOT NULL, comment TEXT NOT NULL, previous TEXT, current TEXT NOT NULL,
+    related_incident_id TEXT REFERENCES incident(id)
+);
+CREATE INDEX IF NOT EXISTS incident_history ON incident_event(incident_id, id);
+"""
+
+MIGRATION_2 = """
+ALTER TABLE camera ADD COLUMN interval_seconds INTEGER NOT NULL DEFAULT 30;
+ALTER TABLE camera ADD COLUMN monitoring INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE camera ADD COLUMN connection_status TEXT NOT NULL DEFAULT 'idle';
+ALTER TABLE camera ADD COLUMN last_frame_at TEXT;
+ALTER TABLE camera ADD COLUMN last_frame_id TEXT REFERENCES frame(id);
+ALTER TABLE camera ADD COLUMN error_code TEXT;
+ALTER TABLE camera ADD COLUMN skipped_frames INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE frame ADD COLUMN received_at TEXT;
+ALTER TABLE job ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE review_item (
+    id TEXT PRIMARY KEY, camera_id TEXT REFERENCES camera(id),
+    frame_id TEXT NOT NULL REFERENCES frame(id), job_id TEXT NOT NULL REFERENCES job(id),
+    reason_code TEXT NOT NULL, reason TEXT NOT NULL, zone_id TEXT, bbox TEXT,
+    status TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+    observations INTEGER NOT NULL, incident_id TEXT REFERENCES incident(id),
+    handled_at TEXT, comment TEXT
+);
+CREATE INDEX review_lookup ON review_item(camera_id, reason_code, zone_id, status);
+CREATE TABLE review_observation (
+    review_id TEXT NOT NULL REFERENCES review_item(id),
+    frame_id TEXT NOT NULL REFERENCES frame(id),
+    PRIMARY KEY(review_id, frame_id)
+);
+"""
+
+TRANSITIONS = {
+    "confirm": ({Status.review}, Status.confirmed),
+    "reject": ({Status.review, Status.confirmed}, Status.rejected),
+    "assign": ({Status.confirmed, Status.assigned}, Status.assigned),
+    "close": ({Status.confirmed, Status.assigned}, Status.closed),
+}
+JOIN_SECONDS = 60
+JOIN_IOU = 0.4
+CAMERA_QUERY = """
+SELECT camera.*, (
+    SELECT job.id FROM job WHERE job.frame_id=camera.last_frame_id
+    ORDER BY job.submitted_at DESC, job.id DESC LIMIT 1
+) AS last_job_id FROM camera
+"""
+
+
+class StoreError(Exception):
+    def __init__(self, code: str):
+        self.code = code
+
+
+def require(row, error="not_found"):
+    if row is None:
+        raise StoreError(error)
+    return row
+
+
+def iou(left, right):
+    lx, ly, rx, ry = left
+    ll, lt, rr, rb = right
+    intersection = max(0, min(rx, rr) - max(lx, ll)) * max(0, min(ry, rb) - max(ly, lt))
+    return intersection / ((rx - lx) * (ry - ly) + (rr - ll) * (rb - lt) - intersection)
+
+
+def relative_bbox(box, width, height):
+    left, top, right, bottom = box
+    return left / width, top / height, right / width, bottom / height
+
+
+def frame_view(row):
+    return {
+        **dict(row),
+        "image_url": f"/api/v1/frames/{row['id']}/image",
+    }
+
+
+class Store:
+    def __init__(self, root: Path):
+        self.root = root
+        self.frames = root / "frames"
+        self.database = root / "focus.sqlite3"
+
+    @contextmanager
+    def connect(self, *, write=False):
+        db = sqlite3.connect(self.database, timeout=5)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        try:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def initialize(self, cameras: list[Camera]):
+        self.frames.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.database)) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, 1, SCHEMA_VERSION):
+                raise RuntimeError(f"Unsupported schema version {version}")
+            db.execute("PRAGMA journal_mode = WAL")
+            migration = MIGRATION_2 if version < 2 else ""
+            db.executescript(
+                f"BEGIN IMMEDIATE;\n{SCHEMA}\n{migration}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+            )
+        with self.connect(write=True) as db:
+            db.executemany(
+                """INSERT INTO camera(id, name, location, area, zones, interval_seconds)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET name=excluded.name, location=excluded.location,
+                       area=excluded.area, zones=excluded.zones""",
+                [(c.id, c.name, c.location.model_dump_json() if c.location else None, c.area,
+                  json.dumps(c.zones), c.interval_seconds) for c in cameras],
+            )
+            db.execute("UPDATE camera SET connection_status='idle', error_code=NULL")
+            db.execute("""UPDATE job SET status='failed', error_code='analysis_interrupted'
+                          WHERE status='running'""")
+
+    @staticmethod
+    def camera_view(row):
+        data = {**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
+        data.pop("zones", None)
+        return data
+
+    def cameras(self):
+        with self.connect() as db:
+            return [self.camera_view(row) for row in db.execute(CAMERA_QUERY + " ORDER BY id")]
+
+    def camera(self, camera_id):
+        with self.connect() as db:
+            return self.camera_view(require(db.execute(CAMERA_QUERY + " WHERE id=?", (camera_id,)).fetchone()))
+
+    def configure_camera(self, camera_id, interval, monitoring):
+        with self.connect(write=True) as db:
+            row = db.execute(
+                """UPDATE camera SET interval_seconds=coalesce(?, interval_seconds),
+                   monitoring=coalesce(?, monitoring) WHERE id=? RETURNING *""",
+                (interval, monitoring, camera_id),
+            ).fetchone()
+            return self.camera_view(require(row))
+
+    def connection(self, camera_id, status, error=None):
+        with self.connect(write=True) as db:
+            db.execute("UPDATE camera SET connection_status=?, error_code=? WHERE id=?", (status, error, camera_id))
+
+    def put_frame(self, staged, extension, filename, camera_id, captured_at, width, height, *, received_at=None):
+        frame_id = str(uuid4())
+        dest = self.frames / (frame_id + extension)
+        try:
+            with self.connect(write=True) as db:
+                if camera_id is not None:
+                    require(db.execute("SELECT id FROM camera WHERE id=?", (camera_id,)).fetchone(),
+                            "camera_not_found")
+                db.execute("INSERT INTO frame VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (frame_id, camera_id, filename, dest.name, captured_at, utc_now(), width, height, received_at))
+                staged.replace(dest)
+                if received_at is not None:
+                    self._submit_capture(db, frame_id, camera_id, received_at)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        return frame_id
+
+    @staticmethod
+    def _submit_capture(db, frame_id, camera_id, received_at):
+        replaced = db.execute(
+            """UPDATE job SET status='failed', error_code='capture_superseded'
+               WHERE automatic=1 AND status='queued' AND frame_id IN
+               (SELECT id FROM frame WHERE camera_id=?)""", (camera_id,),
+        ).rowcount
+        db.execute(
+            """UPDATE camera SET last_frame_at=?, last_frame_id=?, connection_status='online',
+               error_code=NULL, skipped_frames=skipped_frames+? WHERE id=?""",
+            (received_at, frame_id, replaced, camera_id),
+        )
+        db.execute(
+            """INSERT INTO job(id, frame_id, status, submitted_at, automatic)
+               VALUES (?, ?, 'queued', ?, 1)""", (str(uuid4()), frame_id, utc_now()),
+        )
+
+    def frame(self, frame_id):
+        with self.connect() as db:
+            return require(db.execute("SELECT * FROM frame WHERE id=?", (frame_id,)).fetchone())
+
+    def submit(self, frame_id):
+        with self.connect(write=True) as db:
+            frame = require(db.execute("SELECT * FROM frame WHERE id=?", (frame_id,)).fetchone())
+            active = db.execute(
+                "SELECT id FROM job WHERE frame_id=? AND status IN ('queued','running')", (frame_id,)
+            ).fetchone()
+            if active:
+                return active["id"]
+            job_id = str(uuid4())
+            db.execute("INSERT INTO job(id, frame_id, status, submitted_at) VALUES (?, ?, 'queued', ?)",
+                       (job_id, frame["id"], utc_now()))
+            return job_id
+
+    def job(self, job_id):
+        with self.connect() as db:
+            row = require(db.execute("SELECT * FROM job WHERE id=?", (job_id,)).fetchone())
+            return {**dict(row), "result": json.loads(row["result"]) if row["result"] else None}
+
+    def claim(self, model_version):
+        with self.connect(write=True) as db:
+            row = db.execute(
+                """SELECT job.id AS job_id, frame.*, camera.zones FROM job
+                   JOIN frame ON frame.id=job.frame_id LEFT JOIN camera ON camera.id=frame.camera_id
+                   WHERE job.status='queued' ORDER BY job.submitted_at, job.id LIMIT 1"""
+            ).fetchone()
+            if row:
+                db.execute("UPDATE job SET status='running', model_version=? WHERE id=?",
+                           (model_version, row["job_id"]))
+            return row
+
+    def fail(self, job_id, code):
+        with self.connect(write=True) as db:
+            db.execute("UPDATE job SET status='failed', error_code=? WHERE id=? AND status='running'",
+                       (code, job_id))
+
+    def finish(self, frame, result: VisionResult):
+        with self.connect(write=True) as db:
+            db.execute("UPDATE job SET status='done', result=? WHERE id=?",
+                       (result.model_dump_json(), frame["job_id"]))
+            warnings = list(result.warnings)
+            if result.frame_status == "insufficient_view" and not warnings:
+                warnings.append(VisionWarning(reason_code="insufficient_view", reason="Недостаточно видно."))
+            for finding in result.findings:
+                if finding.state == "detected":
+                    self._record_finding(db, frame, finding)
+                elif not any(w.reason_code == "uncertain_object" and w.zone_id == finding.zone_id for w in warnings):
+                    warnings.append(VisionWarning(
+                        reason_code="uncertain_object", reason=finding.evidence,
+                        zone_id=finding.zone_id, bbox_xyxy=finding.bbox_xyxy,
+                    ))
+            seen = set()
+            for warning in warnings:
+                key = warning.reason_code, warning.zone_id
+                if key not in seen:
+                    self._review_warning(db, frame, warning)
+                    seen.add(key)
+
+    @staticmethod
+    def _observed(frame):
+        return frame["captured_at"] or frame["received_at"] or frame["imported_at"]
+
+    def _review_warning(self, db, frame, warning):
+        observed = self._observed(frame)
+        item = db.execute(
+            """SELECT * FROM review_item WHERE status='open' AND reason_code=? AND zone_id IS ?
+               AND ((? IS NOT NULL AND camera_id=?) OR (? IS NULL AND frame_id=?))
+               ORDER BY last_seen DESC LIMIT 1""",
+            (warning.reason_code, warning.zone_id, frame["camera_id"], frame["camera_id"],
+             frame["camera_id"], frame["id"]),
+        ).fetchone()
+        box = json.dumps(warning.bbox_xyxy) if warning.bbox_xyxy is not None else None
+        if item is None:
+            review_id = str(uuid4())
+            db.execute(
+                """INSERT INTO review_item(id, camera_id, frame_id, job_id, reason_code, reason,
+                   zone_id, bbox, status, first_seen, last_seen, observations)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 1)""",
+                (review_id, frame["camera_id"], frame["id"], frame["job_id"], warning.reason_code,
+                 warning.reason, warning.zone_id, box, observed, observed),
+            )
+            db.execute("INSERT INTO review_observation VALUES (?, ?)", (review_id, frame["id"]))
+        else:
+            linked = db.execute("INSERT OR IGNORE INTO review_observation VALUES (?, ?)",
+                                (item["id"], frame["id"])).rowcount
+            if not linked:
+                return
+            db.execute(
+                """UPDATE review_item SET first_seen=min(first_seen, ?), last_seen=max(last_seen, ?),
+                   observations=observations+1 WHERE id=?""",
+                (observed, observed, item["id"]),
+            )
+            if observed >= item["last_seen"]:
+                db.execute("UPDATE review_item SET frame_id=?, job_id=?, reason=?, bbox=? WHERE id=?",
+                           (frame["id"], frame["job_id"], warning.reason, box, item["id"]))
+
+    def _review_view(self, db, item):
+        frame = db.execute("SELECT * FROM frame WHERE id=?", (item["frame_id"],)).fetchone()
+        return {**dict(item), "frame": frame_view(frame),
+                "bbox_xyxy": json.loads(item["bbox"]) if item["bbox"] else None}
+
+    def reviews(self, camera_id, reason_code, status):
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT * FROM review_item WHERE (? IS NULL OR camera_id=?)
+                   AND (? IS NULL OR reason_code=?) AND (? IS NULL OR status=?)
+                   ORDER BY last_seen DESC, id""", (camera_id, camera_id, reason_code, reason_code, status, status),
+            )
+            return [self._review_view(db, row) for row in rows]
+
+    def patch_review(self, review_id, change: ReviewPatch):
+        with self.connect(write=True) as db:
+            item = require(db.execute("SELECT * FROM review_item WHERE id=?", (review_id,)).fetchone())
+            if item["status"] == "processed":
+                if change.action == "create_incident" and not item["incident_id"]:
+                    raise StoreError("invalid_transition")
+                return self._review_view(db, item)
+            incident_id = None
+            if change.action == "create_incident":
+                finding_id = str(uuid4())
+                db.execute("INSERT INTO finding VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)",
+                           (finding_id, item["frame_id"], item["job_id"], change.class_id,
+                            item["bbox"] or "null", item["reason"], item["last_seen"]))
+                incident_id = self._new_incident(db, finding_id, item["camera_id"], change.class_id)
+                previous = self._summary(db, incident_id)
+                db.execute("UPDATE incident SET status='confirmed', evidence_finding_id=? WHERE id=?",
+                           (finding_id, incident_id))
+                self._event(db, incident_id, "confirm", change.comment, previous)
+            updated = db.execute(
+                """UPDATE review_item SET status='processed', incident_id=?, handled_at=?, comment=?
+                   WHERE id=? RETURNING *""", (incident_id, utc_now(), change.comment, review_id),
+            ).fetchone()
+            return self._review_view(db, updated)
+
+    def _record_finding(self, db, frame, finding):
+        finding_id = str(uuid4())
+        observed = self._observed(frame)
+        db.execute("INSERT INTO finding VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                   (finding_id, frame["id"], frame["job_id"], finding.class_id,
+                    json.dumps(finding.bbox_xyxy), finding.state, finding.evidence, observed))
+        incident_id = self._matching_incident(db, frame, finding, observed)
+        if incident_id is None:
+            self._new_incident(db, finding_id, frame["camera_id"], finding.class_id)
+        elif not db.execute(
+            """SELECT 1 FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+               WHERE l.incident_id=? AND f.frame_id=?""", (incident_id, frame["id"])
+        ).fetchone():
+            db.execute("INSERT INTO incident_finding VALUES (?, ?)", (incident_id, finding_id))
+
+    def _matching_incident(self, db, frame, finding, observed):
+        # Reanalysis can occur long after import and can replace the model result in the job
+        # history. Preserve previously reviewed incident observations for that same image.
+        same_frame = db.execute(
+            """SELECT l.incident_id, f.bbox FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+               WHERE f.frame_id=? AND f.class_id=? AND f.job_id<>?""",
+            (frame["id"], finding.class_id, frame["job_id"]),
+        )
+        previous = [(iou(finding.bbox_xyxy, box), row["incident_id"])
+                    for row in same_frame if (box := json.loads(row["bbox"])) is not None]
+        if previous and max(previous)[0] >= JOIN_IOU:
+            return max(previous)[1]
+        if frame["camera_id"] is None:
+            return None
+        observed_time = datetime.fromisoformat(observed)
+        window = timedelta(seconds=JOIN_SECONDS)
+        candidates = db.execute(
+            """SELECT i.id, f.bbox, f.observed_at, frame.width, frame.height
+               FROM incident i JOIN incident_finding l ON l.incident_id=i.id
+               JOIN finding f ON f.id=l.finding_id JOIN frame ON frame.id=f.frame_id
+               WHERE i.camera_id=? AND i.class_id=? AND i.status IN ('review','confirmed','assigned')
+               AND NOT EXISTS (
+                   SELECT 1 FROM incident_finding existing JOIN finding observation
+                       ON observation.id=existing.finding_id
+                   WHERE existing.incident_id=i.id AND observation.frame_id=?
+               )
+               AND f.observed_at BETWEEN ? AND ?""",
+            (frame["camera_id"], finding.class_id, frame["id"],
+             (observed_time - window).isoformat(timespec="microseconds"),
+             (observed_time + window).isoformat(timespec="microseconds")),
+        )
+        incoming = relative_bbox(finding.bbox_xyxy, frame["width"], frame["height"])
+        matches = {}
+        for row in candidates:
+            box = json.loads(row["bbox"])
+            if box is None:
+                continue
+            delta = abs((observed_time - datetime.fromisoformat(row["observed_at"])).total_seconds())
+            overlap = iou(incoming, relative_bbox(box, row["width"], row["height"]))
+            if overlap >= JOIN_IOU:
+                score = (overlap, -delta)
+                matches[row["id"]] = max(score, matches.get(row["id"], score))
+        ranked = sorted(matches, key=matches.get, reverse=True)
+        if len(ranked) > 1 and matches[ranked[0]] == matches[ranked[1]]:
+            return None
+        return ranked[0] if ranked else None
+
+    def _new_incident(self, db, finding_id, camera_id, class_id, *, related=None):
+        incident_id = str(uuid4())
+        camera = db.execute("SELECT location FROM camera WHERE id=?", (camera_id,)).fetchone()
+        location = camera["location"] if camera else None
+        db.execute("INSERT INTO incident VALUES (?, ?, ?, 'review', ?, ?, NULL, NULL)",
+                   (incident_id, camera_id, class_id, location, "camera" if location else None))
+        if related:
+            db.execute("UPDATE incident_finding SET incident_id=? WHERE finding_id=?",
+                       (incident_id, finding_id))
+        else:
+            db.execute("INSERT INTO incident_finding VALUES (?, ?)", (incident_id, finding_id))
+        self._event(db, incident_id, "split_in" if related else "created", "", None, related)
+        return incident_id
+
+    def _summaries(self, db, where, values):
+        rows = db.execute(
+            f"""SELECT i.*, min(f.observed_at) AS first_seen, max(f.observed_at) AS last_seen,
+                       count(f.id) AS observations
+                FROM incident i JOIN incident_finding l ON l.incident_id=i.id
+                JOIN finding f ON f.id=l.finding_id
+                WHERE {where} GROUP BY i.id ORDER BY last_seen DESC, i.id""", values)
+        return [{**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
+                for row in rows]
+
+    def list_incidents(self, class_id, status, camera_id):
+        filters = {"class_id": class_id, "status": status, "camera_id": camera_id}
+        selected = {column: value for column, value in filters.items() if value is not None}
+        with self.connect() as db:
+            return self._summaries(db, " AND ".join(f"i.{column}=?" for column in selected) or "1",
+                                   tuple(selected.values()))
+
+    def _summary(self, db, incident_id):
+        items = self._summaries(db, "i.id=?", (incident_id,))
+        return require(items[0] if items else None)
+
+    def _detail(self, db, incident_id, split_incident_id=None):
+        summary = self._summary(db, incident_id)
+        linked = db.execute(
+            """SELECT f.id AS finding_id, f.class_id, f.bbox, f.state, f.evidence, f.observed_at,
+                      job.model_version, frame.*
+               FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+               JOIN frame ON frame.id=f.frame_id JOIN job ON job.id=f.job_id
+               WHERE l.incident_id=? ORDER BY f.observed_at, f.id""", (incident_id,),
+        )
+        findings = [
+            {"id": row["finding_id"], "class_id": row["class_id"], "bbox_xyxy": json.loads(row["bbox"]),
+             "state": row["state"], "evidence": row["evidence"], "observed_at": row["observed_at"],
+             "model_version": row["model_version"], "frame": frame_view(row)}
+            for row in linked
+        ]
+        events = db.execute("SELECT * FROM incident_event WHERE incident_id=? ORDER BY id", (incident_id,))
+        evidence = summary["evidence_finding_id"]
+        return {**summary, "findings": findings,
+                "history": [{**dict(row), "previous": json.loads(row["previous"] or "null"),
+                             "current": json.loads(row["current"])} for row in events],
+                "evidence_url": f"/api/v1/incidents/{incident_id}/evidence" if evidence else None,
+                "split_incident_id": split_incident_id}
+
+    def incident(self, incident_id):
+        with self.connect() as db:
+            return self._detail(db, incident_id)
+
+    def _event(self, db, incident_id, action, comment, previous, related=None):
+        summary = self._summary(db, incident_id)
+        db.execute("INSERT INTO incident_event VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)",
+                   (incident_id, action, utc_now(), comment, json.dumps(previous) if previous else None,
+                    json.dumps(summary), related))
+
+    def _select_evidence(self, db, incident_id):
+        evidence = db.execute(
+            """SELECT f.id FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+               WHERE l.incident_id=? ORDER BY (f.state='detected') DESC, f.observed_at, f.id LIMIT 1""",
+            (incident_id,),
+        ).fetchone()
+        db.execute("UPDATE incident SET evidence_finding_id=? WHERE id=?", (evidence["id"], incident_id))
+
+    def patch_incident(self, incident_id, change: IncidentPatch):
+        with self.connect(write=True) as db:
+            previous = self._summary(db, incident_id)
+            split_id = None
+            if change.action in TRANSITIONS:
+                allowed, target = TRANSITIONS[change.action]
+                if previous["status"] not in allowed:
+                    raise StoreError("invalid_transition")
+                db.execute("UPDATE incident SET status=?, service=coalesce(?, service) WHERE id=?",
+                           (target, change.service, incident_id))
+                if change.action == "confirm":
+                    self._select_evidence(db, incident_id)
+            elif change.action == "edit":
+                location = change.location.model_dump_json() if change.location else None
+                db.execute("""UPDATE incident SET class_id=coalesce(?, class_id),
+                           location=coalesce(?, location),
+                           location_source=CASE WHEN ? IS NULL THEN location_source ELSE 'operator' END
+                           WHERE id=?""", (change.class_id, location, location, incident_id))
+            else:
+                finding = require(db.execute(
+                    """SELECT f.id, f.class_id FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+                       WHERE l.incident_id=? AND f.id=?""", (incident_id, str(change.finding_id))
+                ).fetchone(), "finding_not_linked")
+                if previous["observations"] < 2:
+                    raise StoreError("cannot_split_last")
+                split_id = self._new_incident(db, finding["id"], previous["camera_id"],
+                                              finding["class_id"], related=incident_id)
+                if previous["evidence_finding_id"] == finding["id"]:
+                    self._select_evidence(db, incident_id)
+            self._event(db, incident_id, change.action, change.comment, previous, split_id)
+            return self._detail(db, incident_id, split_id)
+
+    def evidence(self, incident_id):
+        with self.connect() as db:
+            row = require(db.execute(
+                """SELECT frame.storage_name, f.bbox FROM incident i
+                   JOIN finding f ON f.id=i.evidence_finding_id JOIN frame ON frame.id=f.frame_id
+                   WHERE i.id=?""", (incident_id,)
+            ).fetchone(), "evidence_not_found")
+            return self.frames / row["storage_name"], json.loads(row["bbox"])

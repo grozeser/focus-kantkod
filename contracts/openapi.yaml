@@ -1,0 +1,1523 @@
+openapi: 3.1.0
+info:
+  title: Фокус · локальный API
+  version: 0.2.0
+paths:
+  /api/v1/health:
+    get:
+      summary: Health
+      operationId: health_api_v1_health_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
+  /api/v1/cameras:
+    get:
+      summary: Cameras
+      operationId: cameras_api_v1_cameras_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/CameraState'
+                type: array
+                title: Response Cameras Api V1 Cameras Get
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
+  /api/v1/cameras/{camera_id}:
+    patch:
+      summary: Configure Camera
+      operationId: configure_camera_api_v1_cameras__camera_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: camera_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Camera Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CameraPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraState'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Conflict
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/cameras/{camera_id}/capture:
+    post:
+      summary: Capture
+      operationId: capture_api_v1_cameras__camera_id__capture_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: camera_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Camera Id
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureReceipt'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Conflict
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/review-items:
+    get:
+      summary: Review Items
+      operationId: review_items_api_v1_review_items_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: camera_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+      - name: reason_code
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - insufficient_view
+            - dark
+            - blurred
+            - obstructed
+            - distant
+            - uncertain_object
+            type: string
+          - type: 'null'
+          title: Reason Code
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - open
+            - processed
+            type: string
+          - type: 'null'
+          title: Status
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReviewItem'
+                title: Response Review Items Api V1 Review Items Get
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/review-items/{review_id}:
+    patch:
+      summary: Change Review
+      operationId: change_review_api_v1_review_items__review_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: review_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Review Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewItem'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Conflict
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/frames:
+    post:
+      summary: Upload Frame
+      operationId: upload_frame_api_v1_frames_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_upload_frame_api_v1_frames_post'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FrameReceipt'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '413':
+          description: Content Too Large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Unprocessable Content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
+  /api/v1/frames/{frame_id}:
+    get:
+      summary: Frame Detail
+      operationId: frame_detail_api_v1_frames__frame_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: frame_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Frame Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Frame'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/frames/{frame_id}/image:
+    get:
+      summary: Frame Image
+      operationId: frame_image_api_v1_frames__frame_id__image_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: frame_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Frame Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            image/png: {}
+            image/jpeg: {}
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/jobs:
+    post:
+      summary: Submit Job
+      operationId: submit_job_api_v1_jobs_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobRequest'
+        required: true
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobReceipt'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '404':
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Unprocessable Content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
+  /api/v1/jobs/{job_id}:
+    get:
+      summary: Job Status
+      operationId: job_status_api_v1_jobs__job_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/incidents:
+    get:
+      summary: Incidents
+      operationId: incidents_api_v1_incidents_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: class_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/ClassId'
+          - type: 'null'
+          title: Class Id
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/Status'
+          - type: 'null'
+          title: Status
+      - name: camera_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IncidentSummary'
+                title: Response Incidents Api V1 Incidents Get
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/incidents/{incident_id}:
+    get:
+      summary: Incident Detail
+      operationId: incident_detail_api_v1_incidents__incident_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: incident_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Incident Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Incident'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+    patch:
+      summary: Change Incident
+      operationId: change_incident_api_v1_incidents__incident_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: incident_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Incident Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncidentPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Incident'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Conflict
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+  /api/v1/incidents/{incident_id}/evidence:
+    get:
+      summary: Evidence
+      operationId: evidence_api_v1_incidents__incident_id__evidence_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: incident_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Incident Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            image/png: {}
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
+components:
+  schemas:
+    ApiError:
+      properties:
+        detail:
+          $ref: '#/components/schemas/ErrorDetail'
+      type: object
+      required:
+      - detail
+      title: ApiError
+    Body_upload_frame_api_v1_frames_post:
+      properties:
+        file:
+          type: string
+          format: binary
+          contentMediaType: application/octet-stream
+          title: File
+        camera_id:
+          anyOf:
+          - type: string
+            maxLength: 100
+          - type: 'null'
+          title: Camera Id
+        captured_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Captured At
+      type: object
+      required:
+      - file
+      title: Body_upload_frame_api_v1_frames_post
+    CameraPatch:
+      properties:
+        interval_seconds:
+          anyOf:
+          - type: integer
+            maximum: 3600.0
+            minimum: 1.0
+          - type: 'null'
+          title: Interval Seconds
+        monitoring:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Monitoring
+      additionalProperties: false
+      type: object
+      title: CameraPatch
+    CameraState:
+      properties:
+        id:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Id
+        name:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Name
+        location:
+          anyOf:
+          - $ref: '#/components/schemas/Geo'
+          - type: 'null'
+        area:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Area
+        interval_seconds:
+          type: integer
+          maximum: 3600.0
+          minimum: 1.0
+          title: Interval Seconds
+        monitoring:
+          type: boolean
+          title: Monitoring
+        source_configured:
+          type: boolean
+          title: Source Configured
+        connection_status:
+          type: string
+          enum:
+          - idle
+          - connecting
+          - online
+          - unavailable
+          title: Connection Status
+        last_frame_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Frame At
+        last_frame_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Last Frame Id
+        last_job_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Last Job Id
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Code
+        skipped_frames:
+          type: integer
+          title: Skipped Frames
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - name
+      - interval_seconds
+      - monitoring
+      - source_configured
+      - connection_status
+      - last_frame_at
+      - last_frame_id
+      - last_job_id
+      - error_code
+      - skipped_frames
+      title: CameraState
+    CaptureReceipt:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+      type: object
+      required:
+      - id
+      title: CaptureReceipt
+    ClassId:
+      type: string
+      enum:
+      - open_manhole
+      - flooding
+      - overflowing_container
+      - road_damage
+      title: ClassId
+    ErrorDetail:
+      properties:
+        code:
+          type: string
+          title: Code
+        message:
+          type: string
+          title: Message
+      type: object
+      required:
+      - code
+      - message
+      title: ErrorDetail
+    Frame:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        camera_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+        filename:
+          type: string
+          title: Filename
+        captured_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Captured At
+        imported_at:
+          type: string
+          format: date-time
+          title: Imported At
+        received_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Received At
+        width:
+          type: integer
+          title: Width
+        height:
+          type: integer
+          title: Height
+        image_url:
+          type: string
+          title: Image Url
+      type: object
+      required:
+      - id
+      - camera_id
+      - filename
+      - captured_at
+      - imported_at
+      - received_at
+      - width
+      - height
+      - image_url
+      title: Frame
+    FrameReceipt:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+      type: object
+      required:
+      - id
+      title: FrameReceipt
+    Geo:
+      properties:
+        latitude:
+          type: number
+          maximum: 90.0
+          minimum: -90.0
+          title: Latitude
+        longitude:
+          type: number
+          maximum: 180.0
+          minimum: -180.0
+          title: Longitude
+      additionalProperties: false
+      type: object
+      required:
+      - latitude
+      - longitude
+      title: Geo
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    Health:
+      properties:
+        app_version:
+          type: string
+          title: App Version
+          default: 0.2.0
+        api_version:
+          type: string
+          title: Api Version
+          default: 0.2.0
+        schema_version:
+          type: integer
+          title: Schema Version
+          default: 2
+        model_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Version
+        mode:
+          type: string
+          enum:
+          - mock
+          - real
+          title: Mode
+        status:
+          type: string
+          enum:
+          - starting
+          - ready
+          - unavailable
+          title: Status
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Code
+      type: object
+      required:
+      - model_version
+      - mode
+      - status
+      title: Health
+    Incident:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        camera_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+        class_id:
+          $ref: '#/components/schemas/ClassId'
+        status:
+          $ref: '#/components/schemas/Status'
+        location:
+          anyOf:
+          - $ref: '#/components/schemas/Geo'
+          - type: 'null'
+        location_source:
+          anyOf:
+          - type: string
+            enum:
+            - camera
+            - operator
+          - type: 'null'
+          title: Location Source
+        service:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Service
+        first_seen:
+          type: string
+          format: date-time
+          title: First Seen
+        last_seen:
+          type: string
+          format: date-time
+          title: Last Seen
+        observations:
+          type: integer
+          title: Observations
+        findings:
+          items:
+            $ref: '#/components/schemas/Observation'
+          type: array
+          title: Findings
+        history:
+          items:
+            $ref: '#/components/schemas/IncidentEvent'
+          type: array
+          title: History
+        evidence_finding_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Evidence Finding Id
+        evidence_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Evidence Url
+        split_incident_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Split Incident Id
+      type: object
+      required:
+      - id
+      - camera_id
+      - class_id
+      - status
+      - location
+      - location_source
+      - service
+      - first_seen
+      - last_seen
+      - observations
+      - findings
+      - history
+      - evidence_finding_id
+      - evidence_url
+      title: Incident
+    IncidentEvent:
+      properties:
+        action:
+          type: string
+          title: Action
+        at:
+          type: string
+          format: date-time
+          title: At
+        comment:
+          type: string
+          title: Comment
+        previous:
+          anyOf:
+          - $ref: '#/components/schemas/IncidentSummary'
+          - type: 'null'
+        current:
+          $ref: '#/components/schemas/IncidentSummary'
+        related_incident_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Related Incident Id
+      type: object
+      required:
+      - action
+      - at
+      - comment
+      - previous
+      - current
+      title: IncidentEvent
+    IncidentPatch:
+      properties:
+        action:
+          type: string
+          enum:
+          - confirm
+          - reject
+          - edit
+          - assign
+          - close
+          - split
+          title: Action
+        class_id:
+          anyOf:
+          - $ref: '#/components/schemas/ClassId'
+          - type: 'null'
+        location:
+          anyOf:
+          - $ref: '#/components/schemas/Geo'
+          - type: 'null'
+        service:
+          anyOf:
+          - type: string
+            maxLength: 120
+            minLength: 1
+            pattern: \S
+          - type: 'null'
+          title: Service
+        finding_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Finding Id
+        comment:
+          type: string
+          maxLength: 1000
+          title: Comment
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      title: IncidentPatch
+    IncidentSummary:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        camera_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+        class_id:
+          $ref: '#/components/schemas/ClassId'
+        status:
+          $ref: '#/components/schemas/Status'
+        location:
+          anyOf:
+          - $ref: '#/components/schemas/Geo'
+          - type: 'null'
+        location_source:
+          anyOf:
+          - type: string
+            enum:
+            - camera
+            - operator
+          - type: 'null'
+          title: Location Source
+        service:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Service
+        first_seen:
+          type: string
+          format: date-time
+          title: First Seen
+        last_seen:
+          type: string
+          format: date-time
+          title: Last Seen
+        observations:
+          type: integer
+          title: Observations
+      type: object
+      required:
+      - id
+      - camera_id
+      - class_id
+      - status
+      - location
+      - location_source
+      - service
+      - first_seen
+      - last_seen
+      - observations
+      title: IncidentSummary
+    Job:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        frame_id:
+          type: string
+          format: uuid
+          title: Frame Id
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - done
+          - failed
+          title: Status
+        model_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Version
+        result:
+          anyOf:
+          - $ref: '#/components/schemas/VisionResult'
+          - type: 'null'
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Code
+      type: object
+      required:
+      - id
+      - frame_id
+      - status
+      - model_version
+      - result
+      - error_code
+      title: Job
+    JobReceipt:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+      type: object
+      required:
+      - id
+      title: JobReceipt
+    JobRequest:
+      properties:
+        frame_id:
+          type: string
+          format: uuid
+          title: Frame Id
+      additionalProperties: false
+      type: object
+      required:
+      - frame_id
+      title: JobRequest
+    Observation:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        class_id:
+          $ref: '#/components/schemas/ClassId'
+        bbox_xyxy:
+          anyOf:
+          - prefixItems:
+            - type: integer
+            - type: integer
+            - type: integer
+            - type: integer
+            type: array
+            maxItems: 4
+            minItems: 4
+          - type: 'null'
+          title: Bbox Xyxy
+        state:
+          type: string
+          enum:
+          - detected
+          - uncertain
+          - manual
+          title: State
+        evidence:
+          type: string
+          title: Evidence
+        frame:
+          $ref: '#/components/schemas/Frame'
+        observed_at:
+          type: string
+          format: date-time
+          title: Observed At
+        model_version:
+          type: string
+          title: Model Version
+      type: object
+      required:
+      - id
+      - class_id
+      - bbox_xyxy
+      - state
+      - evidence
+      - frame
+      - observed_at
+      - model_version
+      title: Observation
+    ReviewItem:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        camera_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+        status:
+          type: string
+          enum:
+          - open
+          - processed
+          title: Status
+        reason_code:
+          type: string
+          enum:
+          - insufficient_view
+          - dark
+          - blurred
+          - obstructed
+          - distant
+          - uncertain_object
+          title: Reason Code
+        reason:
+          type: string
+          title: Reason
+        zone_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Zone Id
+        bbox_xyxy:
+          anyOf:
+          - prefixItems:
+            - type: integer
+            - type: integer
+            - type: integer
+            - type: integer
+            type: array
+            maxItems: 4
+            minItems: 4
+          - type: 'null'
+          title: Bbox Xyxy
+        frame:
+          $ref: '#/components/schemas/Frame'
+        first_seen:
+          type: string
+          format: date-time
+          title: First Seen
+        last_seen:
+          type: string
+          format: date-time
+          title: Last Seen
+        observations:
+          type: integer
+          title: Observations
+        incident_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Incident Id
+        handled_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Handled At
+        comment:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Comment
+      type: object
+      required:
+      - id
+      - camera_id
+      - status
+      - reason_code
+      - reason
+      - zone_id
+      - bbox_xyxy
+      - frame
+      - first_seen
+      - last_seen
+      - observations
+      - incident_id
+      - handled_at
+      - comment
+      title: ReviewItem
+    ReviewPatch:
+      properties:
+        action:
+          type: string
+          enum:
+          - process
+          - create_incident
+          title: Action
+        class_id:
+          anyOf:
+          - $ref: '#/components/schemas/ClassId'
+          - type: 'null'
+        comment:
+          type: string
+          maxLength: 1000
+          title: Comment
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      title: ReviewPatch
+    Status:
+      type: string
+      enum:
+      - review
+      - confirmed
+      - assigned
+      - closed
+      - rejected
+      title: Status
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+    VisionFinding:
+      properties:
+        class_id:
+          $ref: '#/components/schemas/ClassId'
+        bbox_xyxy:
+          prefixItems:
+          - type: integer
+          - type: integer
+          - type: integer
+          - type: integer
+          type: array
+          maxItems: 4
+          minItems: 4
+          title: Bbox Xyxy
+        state:
+          type: string
+          enum:
+          - detected
+          - uncertain
+          title: State
+        evidence:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Evidence
+        zone_id:
+          anyOf:
+          - type: string
+            maxLength: 100
+            minLength: 1
+          - type: 'null'
+          title: Zone Id
+      additionalProperties: false
+      type: object
+      required:
+      - class_id
+      - bbox_xyxy
+      - state
+      - evidence
+      title: VisionFinding
+    VisionResult:
+      properties:
+        frame_status:
+          type: string
+          enum:
+          - findings_present
+          - no_findings
+          - insufficient_view
+          title: Frame Status
+        findings:
+          items:
+            $ref: '#/components/schemas/VisionFinding'
+          type: array
+          maxItems: 100
+          title: Findings
+        warnings:
+          items:
+            $ref: '#/components/schemas/VisionWarning'
+          type: array
+          maxItems: 100
+          title: Warnings
+      additionalProperties: false
+      type: object
+      required:
+      - frame_status
+      - findings
+      title: VisionResult
+    VisionWarning:
+      properties:
+        reason_code:
+          type: string
+          enum:
+          - insufficient_view
+          - dark
+          - blurred
+          - obstructed
+          - distant
+          - uncertain_object
+          title: Reason Code
+        reason:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Reason
+        zone_id:
+          anyOf:
+          - type: string
+            maxLength: 100
+            minLength: 1
+          - type: 'null'
+          title: Zone Id
+        bbox_xyxy:
+          anyOf:
+          - prefixItems:
+            - type: integer
+            - type: integer
+            - type: integer
+            - type: integer
+            type: array
+            maxItems: 4
+            minItems: 4
+          - type: 'null'
+          title: Bbox Xyxy
+      additionalProperties: false
+      type: object
+      required:
+      - reason_code
+      - reason
+      title: VisionWarning
+  securitySchemes:
+    HTTPBearer:
+      type: http
+      scheme: bearer
+servers:
+- url: http://127.0.0.1:{port}
+  variables:
+    port:
+      default: '8765'
