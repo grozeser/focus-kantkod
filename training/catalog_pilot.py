@@ -43,8 +43,11 @@ COLORS = {
 }
 
 
+CatalogClassId = Literal["fog_visibility", "flooding", "fallen_tree", "sidewalk_narrowed"]
+
+
 class CatalogFinding(Finding):
-    class_id: Literal["fog_visibility", "flooding", "fallen_tree", "sidewalk_narrowed"]
+    class_id: CatalogClassId
 
 
 class CatalogResponse(ModelResponse):

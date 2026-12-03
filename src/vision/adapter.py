@@ -84,7 +84,7 @@ def engine_endpoint():
     return url.rstrip("/") + "/v1/chat/completions"
 
 
-def ask_engine(endpoint, image, timeout):
+def ask_engine(endpoint, image, timeout, *, prompt=PROMPT, response_model=ModelResponse):
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=92)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
@@ -92,10 +92,10 @@ def ask_engine(endpoint, image, timeout):
         "model": "focus",
         "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}},
-            {"type": "text", "text": PROMPT},
+            {"type": "text", "text": prompt},
         ]}],
         "response_format": {"type": "json_schema", "json_schema": {
-            "name": "focus_vision", "strict": True, "schema": ModelResponse.model_json_schema(),
+            "name": "focus_vision", "strict": True, "schema": response_model.model_json_schema(),
         }},
         "temperature": 0,
         "max_tokens": 1024,
@@ -124,7 +124,7 @@ def ask_engine(endpoint, image, timeout):
         choice = envelope["choices"][0]
         if choice.get("finish_reason") == "length":
             raise AnalysisError("invalid_model_response", "Model output was truncated")
-        return ModelResponse.model_validate_json(choice["message"]["content"])
+        return response_model.model_validate_json(choice["message"]["content"])
     except (ValidationError, TypeError, KeyError, IndexError, AttributeError):
         raise AnalysisError("invalid_model_response", "Model output does not match the vision schema") from None
 
@@ -160,7 +160,7 @@ def to_pixels(box, crop):
     ]
 
 
-def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
+def analyze(image_path: Path, zones: dict, *, timeout: float = 75, prompt=PROMPT, response_model=ModelResponse):
     """Return original-frame pixel coordinates in the backend vision contract."""
     deadline = time.monotonic() + timeout
     endpoint = engine_endpoint()
@@ -177,7 +177,7 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AnalysisError("analysis_timeout", "Frame analysis exceeded its deadline")
-        result = ask_engine(endpoint, image, remaining)
+        result = ask_engine(endpoint, image, remaining, prompt=prompt, response_model=response_model)
         for finding in result.findings:
             item = finding.model_dump()
             item.update(bbox_xyxy=to_pixels(finding.bbox_xyxy, crop), zone_id=zone_id)
