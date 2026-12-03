@@ -84,6 +84,7 @@ def main():
                 image.save(out / relative)
                 labels.write(json.dumps({
                     "frame_id": scene, "scene_id": scene, "split": split, "image_path": relative,
+                    "source_id": "focus-synthetic-smoke-v1",
                     "training_allowed": True, "cloud_training_allowed": True,
                     "annotation": annotation,
                 }, ensure_ascii=False) + "\n")
