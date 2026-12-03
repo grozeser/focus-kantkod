@@ -14,7 +14,7 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from PIL import Image
 from transformers import AutoProcessor, Qwen3VLForConditionalGeneration, Trainer, TrainingArguments, set_seed
 
-from src.vision.adapter import PROMPT
+from src.vision.adapter import PROMPT, ModelResponse
 from training.data import load_labels
 
 BASE = "Qwen/Qwen3-VL-2B-Instruct"
@@ -22,13 +22,13 @@ REVISION = "89644892e4d85e24eaac8bacfd4f463576704203"
 TARGET_MODULES = r"model[.]language_model[.]layers[.]{}[.]self_attn[.](q_proj|k_proj|v_proj|o_proj)"
 
 
-def collator(processor):
+def collator(processor, prompt):
     def prepare(rows):
         row, = rows
         with Image.open(row["path"]) as source:
             image = source.convert("RGB")
         image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
-        user = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PROMPT}]}
+        user = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}
         assistant = {"role": "assistant", "content": json.dumps(row["target"], ensure_ascii=False)}
         prefix = processor.apply_chat_template([user], tokenize=False, add_generation_prompt=True)
         full = processor.apply_chat_template([user, assistant], tokenize=False)
@@ -50,7 +50,13 @@ def collator(processor):
 
 def fit(args):
     use_cpu = args.device == "cpu"
-    splits = load_labels(args.manifest, for_cloud=not use_cpu)
+    if args.catalog_visual:
+        from training.catalog_pilot import CATALOG_PROMPT, CatalogResponse
+
+        prompt, response_model = CATALOG_PROMPT, CatalogResponse
+    else:
+        prompt, response_model = PROMPT, ModelResponse
+    splits = load_labels(args.manifest, for_cloud=not use_cpu, response_model=response_model)
     train, validation = splits["train"], splits["validation"]
     if not train or not validation:
         raise ValueError("Train and validation require at least one annotated frame each")
@@ -94,13 +100,15 @@ def fit(args):
         "base": BASE, "base_revision": REVISION, "smoke": args.smoke, "seed": args.seed,
         "counts": {name: len(rows) for name, rows in splits.items()},
         "manifest_sha256": hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
+        "response_schema": response_model.__name__,
+        "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda,
         "device": "cpu" if use_cpu else torch.cuda.get_device_name(), "transformers": transformers.__version__,
         "peft": peft.__version__, "accelerate": accelerate.__version__,
         "target_modules": target_modules, "rank": rank, "training": config.to_dict(),
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     trainer = Trainer(model=model, args=config, train_dataset=train, eval_dataset=validation,
-                      data_collator=collator(processor))
+                      data_collator=collator(processor, prompt))
     trainer.train()
     if trainer.state.best_model_checkpoint is None:
         raise RuntimeError("Training did not select a validation checkpoint")
@@ -133,6 +141,7 @@ def main():
     train.add_argument("--steps", type=int, default=2, help="Optimizer updates in smoke mode")
     train.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     train.add_argument("--base-dir", type=Path, help="Local copy of the pinned base revision")
+    train.add_argument("--catalog-visual", action="store_true", help="Use the expanded catalog visual pilot")
     export = commands.add_parser("merge")
     export.add_argument("adapter", type=Path)
     export.add_argument("out", type=Path)

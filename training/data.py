@@ -9,7 +9,7 @@ from src.vision.adapter import ModelResponse
 SPLITS = ("train", "validation", "test")
 
 
-def load_labels(manifest: Path, *, for_cloud=False):
+def load_labels(manifest: Path, *, for_cloud=False, response_model=ModelResponse):
     root = manifest.parent.resolve()
     seen_frames, group_splits, content_splits = set(), {}, {}
     splits = {name: [] for name in SPLITS}
@@ -74,7 +74,7 @@ def load_labels(manifest: Path, *, for_cloud=False):
                             (right * 1000 + width - 1) // width, (bottom * 1000 + height - 1) // height,
                         ]
                     normalized[kind].append(normalized_item)
-            row["target"] = ModelResponse.model_validate(normalized).model_dump(mode="json")
+            row["target"] = response_model.model_validate(normalized).model_dump(mode="json")
             row["path"] = path
             row["resolution"] = (width, height)
             splits[split].append(row)
