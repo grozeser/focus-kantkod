@@ -9,7 +9,7 @@ from src.vision.adapter import ModelResponse
 SPLITS = ("train", "validation", "test")
 
 
-def load_labels(manifest: Path):
+def load_labels(manifest: Path, *, for_cloud=False):
     root = manifest.parent.resolve()
     seen_frames, group_splits, content_splits = set(), {}, {}
     splits = {name: [] for name in SPLITS}
@@ -27,6 +27,10 @@ def load_labels(manifest: Path):
                 raise ValueError("invalid scene or camera ID")
             if frame_id in seen_frames:
                 raise ValueError("duplicate frame ID")
+            if for_cloud and (
+                row.get("training_allowed") is not True or row.get("cloud_training_allowed") is not True
+            ):
+                raise ValueError(f"cloud training permission is missing for {frame_id}")
             for kind in ("scene_id", "camera_id", "parent_frame_id"):
                 if key := row.get(kind):
                     if group_splits.setdefault((kind, key), split) != split:

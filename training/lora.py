@@ -49,13 +49,10 @@ def collator(processor):
 
 
 def fit(args):
-    splits = load_labels(args.manifest)
+    splits = load_labels(args.manifest, for_cloud=True)
     train, validation = splits["train"], splits["validation"]
     if not train or not validation:
         raise ValueError("Train and validation require at least one annotated frame each")
-    for row in train + validation:
-        if row.get("training_allowed") is not True or row.get("cloud_training_allowed") is not True:
-            raise ValueError(f"Cloud training permission is missing for {row['frame_id']}")
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("The RunPod configuration requires a CUDA GPU with BF16 support")
     args.out.mkdir(parents=True)
