@@ -16,12 +16,10 @@
     },
     "model": {
       "filename": "focus-containers-q4-k-m.gguf",
-      "url": "https://github.com/grozeser/focus/releases/download/vision-container-pilot-v0.1.0/focus-containers-q4-k-m.gguf",
       "sha256": "f0c6c81b6869443f66a33e1750dd3f7a4e1498e66a81d75bc8792c7866a04efb"
     },
     "projector": {
       "filename": "focus-containers-mmproj-q8_0.gguf",
-      "url": "https://github.com/grozeser/focus/releases/download/vision-container-pilot-v0.1.0/focus-containers-mmproj-q8_0.gguf",
       "sha256": "b77d9d9851a47a6099481c0e684bee78dbce4d07091ab24da8b3c0016f90c55c"
     },
     "f16_local_reference": {

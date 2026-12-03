@@ -28,7 +28,7 @@ python -m training.benchmark local/synthetic/labels.jsonl local/llama/llama-serv
 
 Для установщика № 3 использует структуру из `packaging/model.example.json`. Для базового варианта перенесите версию и SHA‑256 из `training/model-base.json`. Дополните манифест хешем комплектного FFmpeg и приложите исходные уведомления о лицензиях Qwen (Apache‑2.0) и llama.cpp (MIT). Успешный запуск Windows-движка подтверждает совместимость базовой пары весов и проектора. Карточку оператора и полный установщик нужно проверять после интеграции ветки интерфейса.
 
-Для воспроизведения пилота скачайте оба файла GGUF из [экспериментального релиза](https://github.com/grozeser/focus/releases/tag/vision-container-pilot-v0.1.0) под командной учётной записью GitHub и положите их в `local/container-pilot/weights`. Скрипт проверит SHA‑256 и создаст отдельный профиль модели.
+Пара GGUF для пилота передаётся локальным архивом. Для самостоятельной сборки скачайте LoRA из [экспериментального релиза](https://github.com/grozeser/focus/releases/tag/vision-container-pilot-v0.1.0), слейте её с закреплённой ревизией базы и экспортируйте модель по шагам ниже. Разместите оба GGUF в `local/container-pilot/weights` под именами из манифеста. Скрипт проверит SHA‑256 и создаст отдельный профиль модели.
 
 ```powershell
 & .\training\setup_base.ps1 -Payload local/container-pilot -ModelManifest training/model-container-pilot.json

@@ -22,6 +22,9 @@ function Get-VerifiedFile([string]$Url, [string]$Path, [string]$Expected) {
     if (Test-Hash $Path $Expected) {
         return
     }
+    if (!$Url) {
+        throw "Place the verified file at $Path. Then rerun this script."
+    }
     $download = "$Path.part"
     & curl.exe -fsSL --retry 2 --output $download $Url
     if ($LASTEXITCODE -ne 0 -or -not (Test-Hash $download $Expected)) {
@@ -49,7 +52,7 @@ $checksums = @{engine = $model.files.engine.sha256}
 foreach ($key in @('model', 'projector')) {
     $file = $model.files.$key
     $url = $file.url
-    if (!$url) {
+    if (!$url -and $model.gguf_repo -and $model.gguf_revision) {
         $url = "https://huggingface.co/$($model.gguf_repo)/resolve/$($model.gguf_revision)/$($file.filename)?download=true"
     }
     Get-VerifiedFile $url (Join-Path $root "weights/$($file.filename)") $file.sha256
