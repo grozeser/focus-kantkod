@@ -23,6 +23,7 @@ class ClassId(StrEnum):
     flooding = "flooding"
     overflowing_container = "overflowing_container"
     road_damage = "road_damage"
+    fire_smoke = "fire_smoke"
 
 
 class Status(StrEnum):
@@ -80,6 +81,13 @@ class CameraPatch(Input):
 
 class CaptureReceipt(BaseModel):
     id: UUID
+
+
+class CaptureStatus(CaptureReceipt):
+    status: Literal["queued", "running", "done", "failed"]
+    frame_id: UUID | None = None
+    job_id: UUID | None = None
+    error_code: str | None = None
 
 
 class VisionWarning(Input):
@@ -155,17 +163,19 @@ class Job(JobReceipt):
 
 
 class IncidentPatch(Input):
-    action: Literal["confirm", "reject", "edit", "assign", "close", "split"]
+    action: Literal["confirm", "reject", "edit", "assign", "close", "split", "attach_after", "attach_related"]
     class_id: ClassId | None = None
     location: Geo | None = None
     service: Annotated[str, Field(min_length=1, max_length=120, pattern=r"\S")] | None = None
     finding_id: UUID | None = None
+    frame_id: UUID | None = None
     comment: Annotated[str, Field(max_length=1000)] = ""
 
     @model_validator(mode="after")
     def action_fields(self):
         required = {
             "edit": {"class_id", "location"}, "assign": {"service"}, "split": {"finding_id"},
+            "attach_after": {"frame_id"}, "attach_related": {"frame_id"},
         }.get(self.action, set())
         supplied = self.model_fields_set - {"action", "comment"}
         if not supplied <= required or (required and not supplied):
@@ -237,12 +247,20 @@ class IncidentEvent(BaseModel):
     related_incident_id: UUID | None = None
 
 
+class RelatedFrame(BaseModel):
+    frame_id: UUID
+    camera_id: str | None
+    captured_at: AwareDatetime
+
+
 class Incident(IncidentSummary):
     findings: list[Observation]
     history: list[IncidentEvent]
     evidence_finding_id: UUID | None
     evidence_url: str | None
     split_incident_id: UUID | None = None
+    after_frame_id: UUID | None = None
+    related_frames: list[RelatedFrame] = Field(default_factory=list)
 
 
 class ErrorDetail(BaseModel):

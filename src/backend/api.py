@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import os
 import secrets
 import tempfile
 import warnings
@@ -20,7 +21,7 @@ from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from .capture import CameraMonitor, RtspDecoder
 from .models import (
-    API_VERSION, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, ClassId, Frame,
+    API_VERSION, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, CaptureStatus, ClassId, Frame,
     FrameReceipt, Health, Incident, IncidentPatch, IncidentSummary, Job, JobReceipt, JobRequest,
     Reason, ReviewItem, ReviewPatch, Status,
 )
@@ -36,11 +37,14 @@ MESSAGES = {
     "not_found": (404, "Объект не найден."),
     "camera_not_found": (404, "Камера не найдена."),
     "camera_source_unconfigured": (409, "Для камеры не настроен разрешённый RTSP-адрес."),
+    "capture_busy": (409, "Очередь ручного захвата заполнена."),
     "evidence_not_found": (404, "Подтверждённый фрагмент пока отсутствует."),
     "invalid_image": (422, "Файл повреждён или имеет неподдерживаемый формат. Нужен JPG или PNG."),
     "image_too_large": (413, "Допустимо до 20 МиБ и 24 миллионов пикселей."),
     "frame_unreadable": (404, "Файл исходного кадра отсутствует или повреждён."),
     "invalid_transition": (409, "Действие недоступно для текущего статуса."),
+    "closure_evidence_required": (409, "Добавьте фото после работ или объясните его отсутствие."),
+    "invalid_attachment": (409, "Для этой роли кадр не подходит."),
     "finding_not_linked": (404, "В карточке нет указанного сигнала."),
     "cannot_split_last": (409, "В карточке должно остаться хотя бы одно наблюдение."),
     "invalid_request": (422, "Проверьте поля запроса."),
@@ -108,7 +112,8 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
         raise ValueError("Session token is required")
     store = Store(data_dir)
     runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout)
-    monitor = CameraMonitor(store, RtspDecoder(ffmpeg or payload / "ffmpeg" / "ffmpeg.exe"), image_dimensions)
+    decoder = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    monitor = CameraMonitor(store, RtspDecoder(ffmpeg or payload / "ffmpeg" / decoder), image_dimensions)
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -198,6 +203,11 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                  responses={code: {"model": ApiError} for code in (404, 409)})
     async def capture(camera_id: str):
         return {"id": monitor.request(camera_id)}
+
+    @router.get("/captures/{capture_id}", response_model=CaptureStatus,
+                responses={404: {"model": ApiError}, 422: {"model": ApiError}})
+    async def capture_status(capture_id: UUID):
+        return monitor.request_status(str(capture_id))
 
     @router.get("/review-items", response_model=list[ReviewItem], responses={422: {"model": ApiError}})
     def review_items(camera_id: str | None = None, reason_code: Reason | None = None,

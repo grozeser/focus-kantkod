@@ -130,6 +130,7 @@ def test_operator_flow_merges_splits_and_survives_restart(tmp_path, payload):
     ("06-road-damage", "road_damage"),
     ("07-clear", "no_findings"),
     ("08-poor-visibility", "insufficient_view"),
+    ("09-alert-fire", "fire_smoke"),
 ])
 def test_mock_fixture_results(tmp_path, payload, name, expected):
     with client(tmp_path / "profile", payload) as api:
@@ -140,6 +141,75 @@ def test_mock_fixture_results(tmp_path, payload, name, expected):
         assert actual == expected
         if result["findings"]:
             assert api.get(API + "/incidents").json()[0]["location"] is None
+
+
+def test_urgent_card_requires_closure_evidence_and_keeps_after_photo(tmp_path, payload):
+    profile = tmp_path / "profile"
+    with client(profile, payload) as api:
+        original = upload(api, payload, "09-alert-fire")
+        assert wait_job(api, submit(api, original))["status"] == "done"
+        incident_id = api.get(API + "/incidents").json()[0]["id"]
+        patch(api, incident_id, "confirm")
+        denied = api.patch(API + f"/incidents/{incident_id}", json={"action": "close"})
+        assert denied.status_code == 409, denied.text
+        denied = api.patch(API + f"/incidents/{incident_id}",
+                           json={"action": "attach_after", "frame_id": original})
+        assert denied.status_code == 409, denied.text
+        after = upload(api, payload, "07-clear", captured="2026-12-03T11:00:00Z")
+        attached = patch(api, incident_id, "attach_after", frame_id=after)
+        assert patch(api, incident_id, "attach_after", frame_id=after)["history"] == attached["history"]
+        patch(api, incident_id, "close")
+    with client(profile, payload) as api:
+        saved = api.get(API + f"/incidents/{incident_id}").json()
+        assert saved["status"] == "closed"
+        assert saved["findings"][0]["frame"]["id"] == original
+        assert saved["after_frame_id"] == after
+        assert api.get(API + f"/frames/{after}/image").is_success
+
+
+def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload):
+    import socket
+
+    import uvicorn
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from src.desktop.api import RemoteApi
+    from src.desktop.window import FocusWindow
+    from src.launcher.main import server_thread
+
+    app = QApplication.instance() or QApplication([])
+
+    def wait_for(predicate):
+        loop = QEventLoop()
+        deadline = time.monotonic() + 8
+        timer = QTimer()
+        timer.setInterval(20)
+        timer.timeout.connect(lambda: loop.quit() if predicate() or time.monotonic() > deadline else None)
+        timer.start()
+        loop.exec()
+        timer.stop()
+        assert predicate()
+
+    server = uvicorn.Server(uvicorn.Config(
+        create_app(tmp_path / "profile", payload, "integration-token", mock=True), log_level="warning",
+    ))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        with server_thread(server, listener):
+            address = f"http://127.0.0.1:{listener.getsockname()[1]}/api/v1"
+            window = FocusWindow(RemoteApi(address, "integration-token", app), "", demo=False)
+            try:
+                window.show()
+                wait_for(lambda: window.camera_choice.count() > 1 and window.backend_status == "ready")
+                window.camera_choice.setCurrentIndex(1)
+                window.add_files([payload / "demo" / "09-alert-fire.png"])
+                window.import_list.setCurrentRow(0)
+                window.analyze_button.click()
+                wait_for(lambda: any(row.get("class_id") == "fire_smoke" for row in window.incidents.values()))
+                assert "Тестовый режим" in window.health.text()
+            finally:
+                window.close()
 
 
 def test_active_job_is_idempotent_across_concurrent_requests(tmp_path, payload, monkeypatch):

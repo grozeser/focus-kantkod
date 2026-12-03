@@ -19,19 +19,34 @@ python -m venv .venv
 $python = (Resolve-Path .venv/Scripts/python.exe).Path
 & $python -m pip install -r requirements-dev.txt
 & $python packaging/make_demo.py payload/demo
-& $python -m src.launcher --mock --backend-only --port 8765
+& $python -m src.launcher --mock
 ```
 
-Токен из строки `FOCUS_API_TOKEN` передаётся в заголовке `Authorization: Bearer <токен>`. Синтетические файлы в `payload/demo` дают заранее заданные ответы. В `health` режим обозначается `mock`, версия результата — `fixture-1`.
+В окне «Импорт кадров» выберите «Тестовые кадры» и запустите анализ. Синтетические файлы в `payload/demo` дают заранее заданные ответы. В `health` режим обозначается `mock`, версия результата — `fixture-1`. Тестовые и рабочие данные по умолчанию хранятся в разных профилях. Для работы только с API добавьте `--backend-only --port 8765` и передавайте токен из `FOCUS_API_TOKEN` в заголовке `Authorization: Bearer <токен>`.
+
+Для онлайн-карты задайте `FOCUS_YANDEX_MAPS_KEY` в окружении запуска. Используется только Яндекс Карта. Карта получает координаты, типы и подписи точек. Фотографии и токен локального API остаются в приложении.
 
 Для реального анализа JPG/PNG скачайте проверенный базовый комплект и запустите backend без `--mock`.
 
 ```powershell
 & .\training\setup_base.ps1
-& $python -m src.launcher --backend-only --port 8765 --payload local/base-payload
+& $python -m src.launcher --payload local/base-payload
 ```
 
 Статус готовности и версия модели видны по `GET /api/v1/health`. Запуск обучения, бенчмарк и передача весов описаны в [инструкции vision](training/README.md).
+
+### Обновление модели для участника № 2
+
+Экспортируйте веса и совместимый мультимодальный проектор в GGUF. В отдельной папке положите эти два файла и `model.json` с полями `version`, `model`, `projector`, `sha256.model`, `sha256.projector`. Пути в манифесте указываются относительно этой папки. Для каждой новой сборки задавайте уникальную версию, например `qwen3-vl-2b-runpod-003`. Передавайте пакет отдельно от Git. Сравните качество с базовой моделью на фиксированной отложенной выборке по каждому классу.
+
+Закройте «Фокус» и выполните команды. Для установленной программы замените `& $python -m src.launcher` путём к `Focus.exe` в кавычках с оператором `&`.
+
+```powershell
+& $python -m src.launcher --real --install-model C:/path/to/model-package
+& $python -m src.launcher --real --payload local/base-payload
+```
+
+При старте рабочий профиль использует выбранную версию. Обновление проверяет сигнатуру GGUF и SHA-256, копирует только веса и проектор. Исполняемый файл движка берётся из базового комплекта. При необходимости закройте приложение и выполните `& $python -m src.launcher --real --use-bundled-model`. База инцидентов и кадры сохраняются. Работоспособность конкретного экспорта проверяется запуском движка, SHA-256 проверяет целостность файлов.
 
 ### RTSP
 
@@ -53,9 +68,11 @@ $python = (Resolve-Path .venv/Scripts/python.exe).Path
 ```powershell
 & $python contracts/export.py
 & $python -m pytest -q
-& $python packaging/build.py --iscc $iscc --out ./dist/preview --probe
+& $python packaging/build.py --iscc $iscc --out ./dist/preview --workstation-preview
 ```
 
 Для автоматического сквозного теста с локальным RTSP укажите пути к FFmpeg и MediaMTX в переменных `FOCUS_TEST_FFMPEG` и `FOCUS_TEST_MEDIAMTX`. Тест сам поднимает стенд и генератор тестового видеоряда на loopback.
 
-Пробная сборка включает локальный API и синтетические данные. Для итогового пакета установите зависимости GUI и vision и передайте `--payload` вместо `--probe`. Каталог содержит один GGUF, проектор, llama-server с DLL, FFmpeg, лицензионные материалы и разрешённые демоданные. Контрольные суммы указываются в [манифесте](packaging/model.example.json). Итог сборки — `Setup.exe` и `SHA256SUMS.txt`. [План приёмки](docs/release.md).
+Пробная сборка включает рабочее место оператора, локальный API, SQLite и синтетические кадры. Для сборки с моделью передайте `--payload` вместо `--workstation-preview`. Каталог содержит один GGUF, проектор, llama-server с DLL, FFmpeg, лицензионные материалы и разрешённые демоданные. Контрольные суммы указываются в [манифесте](packaging/model.example.json). Итог сборки — `Setup.exe` и `SHA256SUMS.txt`. Целевые версии для Windows x64 — Windows 10 1809+ и 11. Windows 7 текущим набором зависимостей не поддерживается. [План приёмки](docs/release.md).
+
+Скрипт `python packaging/build_macos.py --out dist/macos` предназначен для сборки тестового `Focus.app` на Mac с Python 3.13 и зависимостями из `requirements-dev.txt`. Для Intel и Apple Silicon запускайте его с нативным Python нужной архитектуры. Приёмка на Mac и подпись пакета пока открыты. В пробный macOS-пакет GGUF, llama-server и FFmpeg не входят.

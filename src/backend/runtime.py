@@ -16,6 +16,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from pydantic import ValidationError
 
 from .models import Health, VisionResult
+from .model_update import active_model
 
 LOGGER = logging.getLogger(__name__)
 MOCK_VERSION = "fixture-1"
@@ -29,11 +30,16 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def payload_manifest(root):
+def payload_manifest(root, installed=None):
     manifest = read_json(root / "model.json")
+    if installed:
+        manifest["version"] = installed["version"]
     if not isinstance(manifest["version"], str) or not manifest["version"].strip():
         raise ValueError("Missing model version")
     for key in MANIFEST_FILES:
+        if installed and key in installed:
+            manifest[key] = installed[key]
+            continue
         path = (root / manifest[key]).resolve()
         if not path.is_relative_to(root.resolve()) or not path.is_file():
             raise FileNotFoundError(key)
@@ -93,7 +99,8 @@ class Runtime:
         if self.mock:
             return
         try:
-            manifest = payload_manifest(self.payload)
+            installed = active_model(self.logs.parent) if self.logs is not None else None
+            manifest = payload_manifest(self.payload, installed)
         except (OSError, ValueError, KeyError, TypeError):
             self.status, self.error_code = "unavailable", "model_files_unavailable"
             LOGGER.warning("Model payload is unavailable at %s", self.payload)
@@ -112,13 +119,20 @@ class Runtime:
                if not key.startswith("LLAMA_ARG_") and key != "LLAMA_API_KEY"}
         env["LLAMA_API_KEY"] = self.engine_key
         try:
+            # The pinned Windows executable reads model arguments using narrow strings.
+            # A working directory next to the weights avoids the Unicode profile prefix.
+            working_dir = manifest["model"].parent
+            model_path = manifest["model"].name
+            projector_path = manifest["projector"]
+            if projector_path.is_relative_to(working_dir):
+                projector_path = projector_path.relative_to(working_dir)
             self.logs.mkdir(parents=True, exist_ok=True)
             with (self.logs / "llama.log").open("wb") as log:
                 self.process = subprocess.Popen(
                     [str(manifest["engine"]), "--host", "127.0.0.1", "--port", str(port),
-                     "--model", str(manifest["model"]), "--mmproj", str(manifest["projector"]),
+                     "--model", model_path, "--mmproj", str(projector_path),
                      "--parallel", "1", "--ctx-size", "4096", "--no-webui"],
-                    cwd=manifest["engine"].parent, env=env, stdin=subprocess.DEVNULL,
+                    cwd=working_dir, env=env, stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT, creationflags=hidden_process_flags(),
                 )
             self.engine_started = time.monotonic()
@@ -203,17 +217,16 @@ class Runtime:
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, creationflags=hidden_process_flags(),
         )
+        communication = asyncio.create_task(process.communicate(json.dumps(zones, ensure_ascii=True).encode("ascii")))
         try:
-            raw, _ = await asyncio.wait_for(
-                process.communicate(json.dumps(zones, ensure_ascii=True).encode("ascii")), self.timeout
-            )
+            raw, _ = await asyncio.wait_for(asyncio.shield(communication), self.timeout)
         except TimeoutError:
             raise AnalysisError("analysis_timeout") from None
         finally:
             if process.returncode is None:
                 with suppress(ProcessLookupError):
                     process.kill()
-                await process.wait()
+            await communication
         if process.returncode == 3:
             raise AnalysisError("vision_adapter_unavailable")
         if process.returncode == 4:

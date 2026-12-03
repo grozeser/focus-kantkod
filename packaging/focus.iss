@@ -18,6 +18,12 @@ AppName=Focus Vision Preview
 DefaultDirName={localappdata}\Programs\Focus Vision Preview
 UninstallDisplayName=Focus Vision Preview
 CreateUninstallRegKey=RegisterPreview
+#elif defined(WorkstationPreviewBuild)
+AppId={{629802A7-A546-4E97-A257-8FF75665C481}
+AppName=Focus Workstation Preview
+DefaultDirName={localappdata}\Programs\Focus Workstation Preview
+UninstallDisplayName=Focus Workstation Preview
+CreateUninstallRegKey=RegisterPreview
 #else
 AppId={{5914A91A-CCB6-430C-8C3B-EE18C7B26AAE}
 AppName=Focus
@@ -29,10 +35,13 @@ DefaultGroupName=Focus
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.17763
 DisableProgramGroupPage=yes
 #ifdef VisionPreviewBuild
 Compression=none
+#elif defined(WorkstationPreviewBuild)
+Compression=lzma2/fast
+SolidCompression=yes
 #else
 Compression=lzma2
 SolidCompression=yes
@@ -51,11 +60,13 @@ Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Name: "{autoprograms}\Focus API Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock --backend-only"; WorkingDir: "{app}"; Check: RegisterPreview
 #elif defined(VisionPreviewBuild)
 Name: "{autoprograms}\Focus Vision Preview"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterPreview
+#elif defined(WorkstationPreviewBuild)
+Name: "{autoprograms}\Focus Workstation Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterPreview
 #else
 Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"
 #endif
 
-#if defined(ProbeBuild) || defined(VisionPreviewBuild)
+#if defined(ProbeBuild) || defined(VisionPreviewBuild) || defined(WorkstationPreviewBuild)
 [Code]
 function RegisterPreview: Boolean;
 begin

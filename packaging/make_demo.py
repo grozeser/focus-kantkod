@@ -19,6 +19,7 @@ def make_demo(target: Path):
         ("06-road-damage", "road_damage", (49, 64, 85, 77), "#41372d"),
         ("07-clear", None, None, None),
         ("08-poor-visibility", None, None, None),
+        ("09-alert-fire", "fire_smoke", (77, 12, 118, 62), "#a65036"),
     ]
     fixtures = []
     for name, class_id, box, color in cases:

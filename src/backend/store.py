@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS incident_event (
     related_incident_id TEXT REFERENCES incident(id)
 );
 CREATE INDEX IF NOT EXISTS incident_history ON incident_event(incident_id, id);
+CREATE TABLE IF NOT EXISTS incident_attachment (
+    id INTEGER PRIMARY KEY,
+    incident_id TEXT NOT NULL REFERENCES incident(id),
+    frame_id TEXT NOT NULL REFERENCES frame(id),
+    kind TEXT NOT NULL CHECK(kind IN ('after', 'related')),
+    UNIQUE(incident_id, frame_id, kind)
+);
 """
 
 MIGRATION_2 = """
@@ -477,10 +484,18 @@ class Store:
         ]
         events = db.execute("SELECT * FROM incident_event WHERE incident_id=? ORDER BY id", (incident_id,))
         evidence = summary["evidence_finding_id"]
+        attachments = db.execute(
+            """SELECT a.kind, a.frame_id, f.camera_id,
+                      coalesce(f.captured_at, f.received_at, f.imported_at) AS captured_at
+               FROM incident_attachment a JOIN frame f ON f.id=a.frame_id
+               WHERE a.incident_id=? ORDER BY a.id DESC""", (incident_id,),
+        ).fetchall()
         return {**summary, "findings": findings,
                 "history": [{**dict(row), "previous": json.loads(row["previous"] or "null"),
                              "current": json.loads(row["current"])} for row in events],
                 "evidence_url": f"/api/v1/incidents/{incident_id}/evidence" if evidence else None,
+                "after_frame_id": next((row["frame_id"] for row in attachments if row["kind"] == "after"), None),
+                "related_frames": [dict(row) for row in attachments if row["kind"] == "related"],
                 "split_incident_id": split_incident_id}
 
     def incident(self, incident_id):
@@ -509,6 +524,12 @@ class Store:
                 allowed, target = TRANSITIONS[change.action]
                 if previous["status"] not in allowed:
                     raise StoreError("invalid_transition")
+                if change.action == "close" and previous["class_id"] in ("fire_smoke", "open_manhole"):
+                    has_picture = db.execute(
+                        "SELECT 1 FROM incident_attachment WHERE incident_id=? AND kind='after'", (incident_id,),
+                    ).fetchone()
+                    if not has_picture and not change.comment.strip():
+                        raise StoreError("closure_evidence_required")
                 db.execute("UPDATE incident SET status=?, service=coalesce(?, service) WHERE id=?",
                            (target, change.service, incident_id))
                 if change.action == "confirm":
@@ -519,6 +540,24 @@ class Store:
                            location=coalesce(?, location),
                            location_source=CASE WHEN ? IS NULL THEN location_source ELSE 'operator' END
                            WHERE id=?""", (change.class_id, location, location, incident_id))
+            elif change.action in ("attach_after", "attach_related"):
+                frame = require(db.execute("SELECT * FROM frame WHERE id=?", (str(change.frame_id),)).fetchone())
+                if previous["status"] == "rejected":
+                    raise StoreError("invalid_transition")
+                kind = "after" if change.action == "attach_after" else "related"
+                if kind == "related" and (not frame["camera_id"] or frame["camera_id"] == previous["camera_id"]):
+                    raise StoreError("invalid_attachment")
+                if kind == "after" and db.execute(
+                    """SELECT 1 FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+                       WHERE l.incident_id=? AND f.frame_id=?""", (incident_id, frame["id"]),
+                ).fetchone():
+                    raise StoreError("invalid_attachment")
+                changed = db.execute(
+                    "INSERT OR IGNORE INTO incident_attachment(incident_id, frame_id, kind) VALUES (?, ?, ?)",
+                    (incident_id, frame["id"], kind),
+                ).rowcount
+                if not changed:
+                    return self._detail(db, incident_id)
             else:
                 finding = require(db.execute(
                     """SELECT f.id, f.class_id FROM incident_finding l JOIN finding f ON f.id=l.finding_id

@@ -61,6 +61,8 @@ class CameraMonitor:
         self.failures = {}
         self.tasks = {}
         self.requests = {}
+        self.active_requests = {}
+        self.results = {}
 
     def load_sources(self, cameras):
         for camera in cameras:
@@ -86,7 +88,8 @@ class CameraMonitor:
             raise StoreError("camera_source_unconfigured")
         self.store.configure_camera(camera_id, patch.interval_seconds, patch.monitoring)
         if patch.monitoring is False:
-            self.requests.pop(camera_id, None)
+            if pending := self.requests.pop(camera_id, None):
+                self.results[pending].update(status="failed", error_code="capture_cancelled")
             if task := self.tasks.get(camera_id):
                 task.cancel()
             self.store.connection(camera_id, "idle")
@@ -100,7 +103,23 @@ class CameraMonitor:
         self.store.camera(camera_id)
         if camera_id not in self.sources:
             raise StoreError("camera_source_unconfigured")
-        return self.requests.setdefault(camera_id, str(uuid4()))
+        if active := self.active_requests.get(camera_id) or self.requests.get(camera_id):
+            return active
+        if len(self.results) >= 500:
+            finished = (key for key, result in self.results.items() if result["status"] in ("done", "failed"))
+            if oldest := next(finished, None):
+                self.results.pop(oldest)
+            else:
+                raise StoreError("capture_busy")
+        request = str(uuid4())
+        self.requests[camera_id] = request
+        self.results[request] = {"id": request, "status": "queued"}
+        return request
+
+    def request_status(self, request_id):
+        if request_id not in self.results:
+            raise StoreError("not_found")
+        return self.results[request_id]
 
     async def run(self):
         try:
@@ -128,6 +147,10 @@ class CameraMonitor:
         loop = asyncio.get_running_loop()
         started = loop.time()
         staged = None
+        request = self.requests.pop(camera_id, None)
+        if request:
+            self.active_requests[camera_id] = request
+            self.results[request]["status"] = "running"
         try:
             if camera["connection_status"] != "online":
                 self.store.connection(camera_id, "connecting", camera["error_code"])
@@ -136,8 +159,11 @@ class CameraMonitor:
             await self.decoder.read(self.sources[camera_id], staged)
             received = utc_now()
             extension, width, height = self.validate_image(staged)
-            self.store.put_frame(staged, extension, "rtsp" + extension, camera_id, None,
-                                 width, height, received_at=received)
+            frame_id = self.store.put_frame(staged, extension, "rtsp" + extension, camera_id, None,
+                                            width, height, received_at=received)
+            if request:
+                job_id = self.store.camera(camera_id)["last_job_id"]
+                self.results[request].update(status="done", frame_id=frame_id, job_id=job_id)
             self.failures.pop(camera_id, None)
             interval = self.store.camera(camera_id)["interval_seconds"]
             self.due[camera_id] = max(loop.time(), started + interval)
@@ -149,12 +175,20 @@ class CameraMonitor:
             else:
                 code = "capture_storage_failed"
             self._failed(camera_id, code, loop.time())
+            if request:
+                self.results[request].update(status="failed", error_code=code)
+        except asyncio.CancelledError:
+            if request:
+                self.results[request].update(status="failed", error_code="capture_cancelled")
+            raise
         except Exception:
             # Exception text from third-party decoders can contain the RTSP URL.
             LOGGER.error("Capture failed for configured camera %s", camera_id)
             self._failed(camera_id, "capture_failed", loop.time())
+            if request:
+                self.results[request].update(status="failed", error_code="capture_failed")
         finally:
-            self.requests.pop(camera_id, None)
+            self.active_requests.pop(camera_id, None)
             if staged is not None:
                 with suppress(OSError):
                     staged.unlink(missing_ok=True)

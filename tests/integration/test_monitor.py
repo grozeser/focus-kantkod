@@ -215,8 +215,16 @@ def test_real_rtsp_capture_and_recovery(tmp_path, payload):
                 frame = api.get(API + f"/frames/{previous}").json()
                 assert frame["received_at"] and frame["captured_at"] is None
                 assert wait_job(api, last_job)["status"] == "done"
+                requested = api.post(API + "/cameras/demo-1/capture")
+                assert requested.status_code == 202
+                route = API + f"/captures/{requested.json()['id']}"
+                capture = until(lambda: (result := api.get(route).json())["status"] == "done" and result)
+                manual = api.get(API + f"/frames/{capture['frame_id']}").json()
+                assert manual["camera_id"] == "demo-1"
+                assert wait_job(api, capture["job_id"])["frame_id"] == manual["id"]
                 with Store(profile).connect() as db:
                     assert db.execute("SELECT count(*) FROM job WHERE status='done'").fetchone()[0] >= 2
+                previous = state(api)["last_frame_id"]
             until(lambda: state(api)["connection_status"] == "unavailable")
             assert state(api)["last_frame_id"] == previous
             with service(publisher):

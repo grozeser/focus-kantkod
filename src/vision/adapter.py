@@ -13,7 +13,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-ClassId = Literal["open_manhole", "flooding", "overflowing_container", "road_damage"]
+ClassId = Literal["open_manhole", "flooding", "overflowing_container", "road_damage", "fire_smoke"]
 Reason = Literal["insufficient_view", "dark", "blurred", "obstructed", "distant", "uncertain_object"]
 Coordinate = Annotated[int, Field(strict=True, ge=0, le=1000)]
 Box = tuple[Coordinate, Coordinate, Coordinate, Coordinate]
@@ -23,7 +23,9 @@ PROMPT = """Inspect this fixed urban camera image. Report only visible evidence 
 Classes: open_manhole (visible hole or displaced cover; shadows and closed lids are negatives),
 flooding (pooled water on a road or footpath; exclude wet asphalt and reflections),
 overflowing_container (waste above the rim or piled against the container),
-road_damage (clear pothole, crack or broken pavement; exclude joints, markings and shadows).
+road_damage (clear pothole, crack or broken pavement; exclude joints, markings and shadows),
+fire_smoke (visible flame or distinct smoke plume; ambiguous steam, haze and reflections
+are not clear fire evidence).
 Use detected for clear evidence, uncertain for a plausible object with ambiguous evidence.
 Give tight bbox_xyxy boxes as integers from 0 to 1000 relative to this image, in order
 left, top, right, bottom. Use warnings for darkness, blur, obstruction or distance that

@@ -1,0 +1,160 @@
+from datetime import datetime, timedelta, timezone
+
+
+CLASSES = {
+    "open_manhole": "Открытый люк",
+    "flooding": "Затопление",
+    "overflowing_container": "Переполненный контейнер",
+    "road_damage": "Повреждение дороги",
+    "fire_smoke": "Возможный пожар · дым или пламя",
+}
+
+CATEGORIES = {
+    "roads": "Дороги и инфраструктура",
+    "water": "Вода и коммунальные аварии",
+    "sanitation": "Отходы и благоустройство",
+    "emergency": "Чрезвычайные ситуации",
+    "other": "Другое",
+}
+
+CLASS_CATEGORIES = {
+    "open_manhole": "roads", "road_damage": "roads", "flooding": "water",
+    "overflowing_container": "sanitation", "fire_smoke": "emergency",
+}
+
+PRIORITIES = {"urgent": "Срочно", "high": "Высокий", "normal": "Обычный"}
+PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2}
+CLOSED = {"closed", "rejected"}
+CITY_TIME = timezone(timedelta(hours=2))
+
+STATUSES = {
+    "pending": "На проверке",
+    "confirmed": "Подтверждён",
+    "assigned": "Назначен",
+    "closed": "Закрыт",
+    "rejected": "Отклонён",
+}
+
+ACTIONS = {
+    "confirm": "Подтвердить",
+    "reject": "Отклонить",
+    "assign": "Назначить",
+    "close": "Закрыть",
+    "correct": "Уточнить класс и координаты",
+    "split": "Отделить наблюдение",
+    "attach_after": "Добавлено фото после работ",
+    "attach_related": "Добавить другой ракурс",
+}
+
+TRANSITIONS = {
+    "pending": {"confirm": "confirmed", "reject": "rejected"},
+    "confirmed": {"assign": "assigned", "close": "closed"},
+    "assigned": {"close": "closed"},
+}
+
+COORDINATES = (20.5073, 54.7105)
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_PIXELS = 32_000_000
+
+
+def category(incident):
+    return CLASS_CATEGORIES.get(incident.get("class_id"), "other")
+
+
+def priority(incident):
+    kind = incident.get("class_id")
+    supplied = incident.get("priority")
+    if kind == "fire_smoke":
+        level = "urgent"
+        reason = "На кадре есть признаки дыма или пламени. Оператор должен проверить сигнал."
+    elif supplied in PRIORITIES:
+        level = supplied
+        reason = incident.get("priority_reason") or "Приоритет указан службой."
+    elif kind == "open_manhole":
+        level, reason = "high", "Открытый люк требует проверки и ограждения."
+    else:
+        level, reason = "normal", "Стандартная проверка оператором."
+    return level, reason
+
+
+def city_time(value):
+    try:
+        dt = datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+    return dt.astimezone(CITY_TIME) if dt.tzinfo else dt.replace(tzinfo=CITY_TIME)
+
+
+def period_start(period, now):
+    if period == "month":
+        return datetime(now.year, now.month, 1, tzinfo=CITY_TIME)
+    if period == "year":
+        return datetime(now.year, 1, 1, tzinfo=CITY_TIME)
+    if now.month in (1, 2):
+        return datetime(now.year - 1, 12, 1, tzinfo=CITY_TIME)
+    month = 12 if now.month == 12 else (now.month // 3) * 3
+    return datetime(now.year, month, 1, tzinfo=CITY_TIME)
+
+
+def period_bounds(period, now, anchor=None):
+    start = period_start(period, anchor or now)
+    span = {"month": 1, "season": 3, "year": 12}[period]
+    year, month = divmod(start.year * 12 + start.month - 1 + span, 12)
+    next_start = datetime(year, month + 1, 1, tzinfo=CITY_TIME)
+    return start, min(now, next_start - timedelta(microseconds=1))
+
+
+def hotspot_rows(incidents, period, *, now=None, anchor=None, category_id="", class_id="", camera_id="", repeat_only=True):
+    now = now or datetime.now(CITY_TIME)
+    start, end = period_bounds(period, now, anchor)
+    groups = {}
+    seen = set()
+    for item in incidents:
+        event = item.get("id")
+        observed = city_time(item.get("first_seen_at"))
+        camera = item.get("camera_id")
+        site = item.get("site_id") or item.get("site_name") or camera
+        if (
+            not event or event in seen or not site or not observed or not start <= observed <= end
+            or item.get("status") not in {"confirmed", "assigned", "closed"}
+            or (category_id and category(item) != category_id)
+            or (class_id and item.get("class_id") != class_id)
+            or (camera_id and str(camera) != camera_id)
+        ):
+            continue
+        seen.add(event)
+        row = groups.setdefault(site, {
+            "site": item.get("site_name") or f"Камера {camera or site}",
+            "count": 0, "urgent": 0, "closed": 0, "classes": set(), "latest": observed,
+        })
+        row["count"] += 1
+        row["urgent"] += priority(item)[0] == "urgent"
+        row["closed"] += item.get("status") == "closed"
+        row["classes"].add(CLASSES.get(item.get("class_id"), "Другое"))
+        row["latest"] = max(row["latest"], observed)
+    return sorted(
+        (row for row in groups.values() if not repeat_only or row["count"] >= 2),
+        key=lambda row: (-row["count"], -row["urgent"], row["site"]),
+    )
+
+
+def same_observation(incident, signal):
+    observed = city_time(signal.get("captured_at"))
+    previous = city_time(incident.get("last_seen_at"))
+    if (
+        incident.get("status") not in TRANSITIONS
+        or not signal.get("camera_id") or incident.get("camera_id") != signal["camera_id"]
+        or incident.get("class_id") != signal.get("class_id")
+        or not observed or not previous or not timedelta(0) <= observed - previous <= timedelta(minutes=10)
+    ):
+        return False
+    try:
+        left, top, right, bottom = map(float, incident["findings"][0]["bbox_xyxy"])
+        sx, sy, ex, ey = map(float, signal["findings"][0]["bbox_xyxy"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+    if left >= right or top >= bottom or sx >= ex or sy >= ey:
+        return False
+    intersection = max(0, min(right, ex) - max(left, sx)) * max(0, min(bottom, ey) - max(top, sy))
+    union = (right - left) * (bottom - top) + (ex - sx) * (ey - sy) - intersection
+    return intersection / union >= 0.4

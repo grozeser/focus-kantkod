@@ -15,7 +15,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uvicorn
 
 from src.backend.api import create_app
-from src.backend.runtime import child_command, hidden_process_flags
+from src.backend.runtime import child_command, hidden_process_flags, profile_lock
+from src.backend.model_update import install_model
 
 
 def application_root():
@@ -25,8 +26,16 @@ def application_root():
 
 
 def default_profile(mock):
-    base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share"))
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share"))
     return base / "Focus" / ("Demo" if mock else "Data")
+
+
+def default_payload():
+    bundled = Path(getattr(sys, "_MEIPASS", application_root())) / "payload"
+    return bundled if bundled.is_dir() else application_root() / "payload"
 
 
 def vision_worker(target, image):
@@ -87,27 +96,52 @@ def server_thread(server, listener):
 
 def main():
     parser = argparse.ArgumentParser(prog="Focus", description="Focus local backend and workstation launcher")
-    parser.add_argument("--mock", action="store_true", help="Explicit test mode using bundled fixtures")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mock", action="store_true", help="Test mode using bundled fixtures")
+    mode.add_argument("--real", action="store_true", help="Use the local model in a preview build")
     parser.add_argument("--backend-only", action="store_true", help="Run API in the foreground")
     parser.add_argument("--smoke", action="store_true", help="Query health and close all local processes")
     parser.add_argument("--port", type=int, default=0, help="Loopback port. 0 selects a free port.")
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--payload", type=Path)
     parser.add_argument("--ffmpeg", type=Path, help="Use a local FFmpeg executable for development")
+    model = parser.add_mutually_exclusive_group()
+    model.add_argument("--install-model", type=Path, metavar="PACKAGE_DIR")
+    model.add_argument("--use-bundled-model", action="store_true")
     parser.add_argument("--vision-worker", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--desktop-worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--map-runtime-check", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.vision_worker:
         return vision_worker(*args.vision_worker)
     if args.desktop_worker:
         return desktop_worker()
+    if args.map_runtime_check:
+        from src.desktop.__main__ import main as desktop_main
+
+        return desktop_main(map_runtime_check=True)
     if args.backend_only and args.smoke:
         parser.error("--backend-only and --smoke are mutually exclusive")
-    data_dir = (args.data_dir or default_profile(args.mock)).resolve()
-    payload = (args.payload or application_root() / "payload").resolve()
+    payload = (args.payload or default_payload()).resolve()
+    mock = args.mock or (not args.real and (payload / "mock-preview").is_file())
+    data_dir = (args.data_dir or default_profile(mock)).resolve()
+    if args.install_model or args.use_bundled_model:
+        if mock:
+            parser.error("Model installation requires the regular profile, not --mock.")
+        try:
+            with profile_lock(data_dir):
+                if args.install_model:
+                    print(f"Installed model: {install_model(data_dir, args.install_model)}")
+                else:
+                    (data_dir / "models" / "active.json").unlink(missing_ok=True)
+                    print("Bundled model selected.")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print(f"Model update failed: {error}", file=sys.stderr)
+            return 2
+        return 0
     token = secrets.token_urlsafe(32)
     ffmpeg = args.ffmpeg.resolve(strict=True) if args.ffmpeg else None
-    app = create_app(data_dir, payload, token, mock=args.mock, ffmpeg=ffmpeg)
+    app = create_app(data_dir, payload, token, mock=mock, ffmpeg=ffmpeg)
     server = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=5,
     ))
@@ -117,7 +151,7 @@ def main():
         listener.bind(("127.0.0.1", args.port))
         url = f"http://127.0.0.1:{listener.getsockname()[1]}/api/v1"
         if args.backend_only:
-            print(f"{'MOCK FIXTURES' if args.mock else 'REAL MODE'}\nFOCUS_API_URL={url}\n"
+            print(f"{'MOCK FIXTURES' if mock else 'REAL MODE'}\nFOCUS_API_URL={url}\n"
                   f"FOCUS_API_TOKEN={token}", flush=True)
             server.run(sockets=[listener])
             return 0 if server.started else 1
@@ -131,6 +165,8 @@ def main():
             asset_root = Path(getattr(sys, "_MEIPASS", application_root())) / "assets"
             environment = {**os.environ, "FOCUS_API_URL": url, "FOCUS_API_TOKEN": token,
                            "FOCUS_ASSETS_DIR": str(asset_root)}
+            if mock:
+                environment["FOCUS_DEMO_DIR"] = str(payload / "demo")
             # Only launch the supplied desktop entry point, and close the API when it exits.
             with subprocess.Popen(child_command("--desktop-worker"), env=environment,
                                   creationflags=hidden_process_flags()) as desktop:

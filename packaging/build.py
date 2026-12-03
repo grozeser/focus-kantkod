@@ -23,23 +23,26 @@ def build(args):
     for folder in (out, spec, frozen):
         folder.mkdir(parents=True, exist_ok=True)
     command = [
-        sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+        sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
         "--name", "Focus", "--paths", str(ROOT), "--specpath", str(spec),
         "--workpath", str(work / "compile"), "--distpath", str(frozen),
         "--collect-submodules", "uvicorn", "--exclude-module", "tkinter",
     ]
     if not args.probe:
-        if args.payload is None:
+        if args.payload is None and not args.workstation_preview:
             raise ValueError("Release requires --payload with the approved model and demo files")
-        adapter = validate(args.payload, require_capture=not args.vision_preview)
+        adapter = (validate(args.payload, require_capture=not args.vision_preview) if args.payload
+                   else "src.vision.adapter")
         desktop = "src.vision.preview" if args.vision_preview else "src.desktop.__main__"
         subprocess.run(
             [sys.executable, "-c", f"from {desktop} import main; assert callable(main)"],
             cwd=ROOT, check=True,
         )
         command.extend(["--hidden-import", desktop, "--hidden-import", adapter])
+        if not args.vision_preview:
+            command.extend(["--add-data", f"{ROOT / 'src/desktop/assets'}:src/desktop/assets"])
         if (ROOT / "assets" / "maps").is_dir():
-            command.extend(["--add-data", "assets/maps:assets/maps"])
+            command.extend(["--add-data", f"{ROOT / 'assets/maps'}:assets/maps"])
     subprocess.run([*command, "src/launcher/__main__.py"], cwd=ROOT, check=True)
     bundle = frozen / "Focus"
     # The installer targets Windows 10+ which already provides Universal CRT and its forwarders.
@@ -51,16 +54,20 @@ def build(args):
     payload = bundle / "payload"
     if args.payload:
         copytree(args.payload, payload)
-    if args.probe:
+    if args.probe or args.workstation_preview:
         make_demo(payload / "demo")
+    if args.workstation_preview:
+        (payload / "mock-preview").touch()
     collect(bundle / "licenses" / "python")
-    if args.vision_preview:
+    if not args.probe:
         copyfile(ROOT / "packaging" / "qt-notice.txt", bundle / "licenses" / "Qt-Notice.txt")
     defines = [f"/DBuildDir={bundle}", f"/DAppVersion={APP_VERSION}", f"/O{out}"]
     if args.probe:
         defines.append("/DProbeBuild")
     elif args.vision_preview:
         defines.append("/DVisionPreviewBuild")
+    elif args.workstation_preview:
+        defines.append("/DWorkstationPreviewBuild")
     subprocess.run([str(iscc), *defines, str(ROOT / "packaging" / "focus.iss")], cwd=ROOT, check=True)
     setup = out / "Setup.exe"
     with setup.open("rb") as source:
@@ -77,6 +84,8 @@ if __name__ == "__main__":
     parser.add_argument("--payload", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--probe", action="store_true")
+    mode.add_argument("--workstation-preview", action="store_true",
+                      help="Package the operator UI and verified deterministic fixtures")
     mode.add_argument("--vision-preview", action="store_true",
                       help="Package local image analysis with the interim desktop interface")
     options = parser.parse_args()

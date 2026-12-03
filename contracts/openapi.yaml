@@ -138,6 +138,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/captures/{capture_id}:
+    get:
+      summary: Capture Status
+      operationId: capture_status_api_v1_captures__capture_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: capture_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Capture Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureStatus'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
   /api/v1/review-items:
     get:
       summary: Review Items
@@ -769,6 +808,42 @@ components:
       required:
       - id
       title: CaptureReceipt
+    CaptureStatus:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - done
+          - failed
+          title: Status
+        frame_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Frame Id
+        job_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Job Id
+        error_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Code
+      type: object
+      required:
+      - id
+      - status
+      title: CaptureStatus
     ClassId:
       type: string
       enum:
@@ -776,6 +851,7 @@ components:
       - flooding
       - overflowing_container
       - road_damage
+      - fire_smoke
       title: ClassId
     ErrorDetail:
       properties:
@@ -991,6 +1067,17 @@ components:
             format: uuid
           - type: 'null'
           title: Split Incident Id
+        after_frame_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: After Frame Id
+        related_frames:
+          items:
+            $ref: '#/components/schemas/RelatedFrame'
+          type: array
+          title: Related Frames
       type: object
       required:
       - id
@@ -1051,6 +1138,8 @@ components:
           - assign
           - close
           - split
+          - attach_after
+          - attach_related
           title: Action
         class_id:
           anyOf:
@@ -1074,6 +1163,12 @@ components:
             format: uuid
           - type: 'null'
           title: Finding Id
+        frame_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Frame Id
         comment:
           type: string
           maxLength: 1000
@@ -1252,6 +1347,27 @@ components:
       - observed_at
       - model_version
       title: Observation
+    RelatedFrame:
+      properties:
+        frame_id:
+          type: string
+          format: uuid
+          title: Frame Id
+        camera_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+        captured_at:
+          type: string
+          format: date-time
+          title: Captured At
+      type: object
+      required:
+      - frame_id
+      - camera_id
+      - captured_at
+      title: RelatedFrame
     ReviewItem:
       properties:
         id:
