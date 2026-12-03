@@ -24,6 +24,15 @@ $python = (Resolve-Path .venv/Scripts/python.exe).Path
 
 Токен из строки `FOCUS_API_TOKEN` передаётся в заголовке `Authorization: Bearer <токен>`. Синтетические файлы в `payload/demo` дают заранее заданные ответы. В `health` режим обозначается `mock`, версия результата — `fixture-1`.
 
+Для реального анализа JPG/PNG скачайте проверенный базовый комплект и запустите backend без `--mock`.
+
+```powershell
+& .\training\setup_base.ps1
+& $python -m src.launcher --backend-only --port 8765 --payload local/base-payload
+```
+
+Статус готовности и версия модели видны по `GET /api/v1/health`. Запуск обучения, бенчмарк и передача весов описаны в [инструкции vision](training/README.md).
+
 ### RTSP
 
 Укажите локальный профиль через `--data-dir ./local/demo` либо используйте `%LOCALAPPDATA%\Focus\Demo` для mock и `%LOCALAPPDATA%\Focus\Data` для обычного режима. Поместите в профиль `cameras.json` по [примеру настроек камеры](contracts/examples/camera-config.json). Задайте разрешённый RTSP-адрес или запустите собственный стенд на loopback. Типовой интервал — 30 секунд.

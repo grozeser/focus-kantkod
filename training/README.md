@@ -43,6 +43,15 @@ python -m training.lora merge /workspace/focus-smoke/adapter /workspace/focus-sm
 
 Для основного обучения замените манифест разрешёнными размеченными данными, укажите новый каталог и уберите `--smoke`. На той же ревизии llama.cpp установите зависимости официального конвертера. Следующие команды предполагают сборку `llama-quantize` в отдельном каталоге `$LLAMA_BUILD/bin`.
 
+Для отдельного короткого прогона по контейнерам создайте набор с мешками выше края, заполнением ниже края, закрытой крышкой и мусором в стороне. Тренировочные, проверочные и тестовые иллюстрации используют разные синтетические сцены.
+
+```bash
+python -m training.make_container_pilot /workspace/focus-containers
+timeout 30m python -m training.lora fit /workspace/focus-containers/labels.jsonl /workspace/focus-container-run --smoke --steps 8
+```
+
+Короткий вариант на CPU запускается с `--device cpu --smoke`. В нём обучаются два последних языковых слоя с рангом 8. Для проверки локальной копии базы добавьте `--base-dir /path/to/qwen3-vl-2b` при обучении и слиянии. Модель и projector для повседневного запуска берутся из базового комплекта, пока результат специализированного прогона проходит сравнение.
+
 ```bash
 git -C "$LLAMA_CPP" checkout 36a7a6589
 python -m pip install -r "$LLAMA_CPP/requirements/requirements-convert_hf_to_gguf.txt"

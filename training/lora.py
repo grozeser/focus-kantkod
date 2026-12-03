@@ -19,7 +19,7 @@ from training.data import load_labels
 
 BASE = "Qwen/Qwen3-VL-2B-Instruct"
 REVISION = "89644892e4d85e24eaac8bacfd4f463576704203"
-TARGET_MODULES = r"model[.]language_model[.]layers[.]\d+[.]self_attn[.](q_proj|k_proj|v_proj|o_proj)"
+TARGET_MODULES = r"model[.]language_model[.]layers[.]{}[.]self_attn[.](q_proj|k_proj|v_proj|o_proj)"
 
 
 def collator(processor):
@@ -49,28 +49,43 @@ def collator(processor):
 
 
 def fit(args):
-    splits = load_labels(args.manifest, for_cloud=True)
+    use_cpu = args.device == "cpu"
+    splits = load_labels(args.manifest, for_cloud=not use_cpu)
     train, validation = splits["train"], splits["validation"]
     if not train or not validation:
         raise ValueError("Train and validation require at least one annotated frame each")
-    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+    if any(row.get("training_allowed") is not True for row in train + validation):
+        raise ValueError("Train and validation require permission for training")
+    if not use_cpu and (not torch.cuda.is_available() or not torch.cuda.is_bf16_supported()):
         raise RuntimeError("The RunPod configuration requires a CUDA GPU with BF16 support")
+    if use_cpu:
+        torch.set_num_threads(6)
     args.out.mkdir(parents=True)
     set_seed(args.seed)
-    processor = AutoProcessor.from_pretrained(BASE, revision=REVISION)
-    model = Qwen3VLForConditionalGeneration.from_pretrained(BASE, revision=REVISION, dtype=torch.bfloat16)
+    source = args.base_dir or BASE
+    processor = AutoProcessor.from_pretrained(source, revision=REVISION)
+    model = Qwen3VLForConditionalGeneration.from_pretrained(
+        source, revision=REVISION, dtype=torch.float32 if use_cpu else torch.bfloat16,
+    )
     model.config.use_cache = False
+    layers = model.config.text_config.num_hidden_layers
+    layer_pattern = f"(?:{layers - 2}|{layers - 1})" if use_cpu else r"\d+"
+    target_modules = TARGET_MODULES.format(layer_pattern)
+    rank = 8 if use_cpu else 16
     model = get_peft_model(model, LoraConfig(
-        task_type="CAUSAL_LM", r=16, lora_alpha=32, lora_dropout=0.05, target_modules=TARGET_MODULES,
+        task_type="CAUSAL_LM", r=rank, lora_alpha=rank * 2, lora_dropout=0.05, target_modules=target_modules,
     ))
+    model.peft_config["default"].base_model_name_or_path = BASE
+    model.peft_config["default"].revision = REVISION
     model.print_trainable_parameters()
     strategy = "steps" if args.smoke else "epoch"
     config = TrainingArguments(
-        output_dir=str(args.out), learning_rate=2e-4, max_steps=2 if args.smoke else -1,
+        output_dir=str(args.out), learning_rate=2e-4, max_steps=args.steps if args.smoke else -1,
         num_train_epochs=args.epochs, per_device_train_batch_size=1, per_device_eval_batch_size=1,
-        gradient_accumulation_steps=1 if args.smoke else 8, gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False}, bf16=True, logging_steps=1,
-        eval_strategy=strategy, save_strategy=strategy, eval_steps=1, save_steps=1,
+        gradient_accumulation_steps=1 if args.smoke else 8, gradient_checkpointing=not use_cpu,
+        gradient_checkpointing_kwargs={"use_reentrant": False}, bf16=not use_cpu, logging_steps=1,
+        use_cpu=use_cpu, eval_strategy=strategy, save_strategy=strategy,
+        eval_steps=max(1, args.steps // 2), save_steps=max(1, args.steps // 2),
         save_total_limit=2, load_best_model_at_end=True, metric_for_best_model="eval_loss",
         greater_is_better=False, remove_unused_columns=False, prediction_loss_only=True,
         label_names=["labels"], report_to="none", seed=args.seed, data_seed=args.seed,
@@ -80,9 +95,9 @@ def fit(args):
         "counts": {name: len(rows) for name, rows in splits.items()},
         "manifest_sha256": hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
         "python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda,
-        "gpu": torch.cuda.get_device_name(), "transformers": transformers.__version__,
+        "device": "cpu" if use_cpu else torch.cuda.get_device_name(), "transformers": transformers.__version__,
         "peft": peft.__version__, "accelerate": accelerate.__version__,
-        "target_modules": TARGET_MODULES, "training": config.to_dict(),
+        "target_modules": target_modules, "rank": rank, "training": config.to_dict(),
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     trainer = Trainer(model=model, args=config, train_dataset=train, eval_dataset=validation,
                       data_collator=collator(processor))
@@ -94,14 +109,15 @@ def fit(args):
     trainer.save_state()
 
 
-def merge(adapter, out):
+def merge(adapter, out, base_dir):
     if out.exists():
         raise FileExistsError(out)
-    base = Qwen3VLForConditionalGeneration.from_pretrained(BASE, revision=REVISION, dtype=torch.bfloat16)
+    source = base_dir or BASE
+    base = Qwen3VLForConditionalGeneration.from_pretrained(source, revision=REVISION, dtype=torch.float32)
     merged = PeftModel.from_pretrained(base, adapter).merge_and_unload(safe_merge=True)
     merged.config.use_cache = True
-    merged.save_pretrained(out, safe_serialization=True)
-    AutoProcessor.from_pretrained(BASE, revision=REVISION).save_pretrained(out)
+    merged.to(torch.bfloat16).save_pretrained(out, safe_serialization=True)
+    AutoProcessor.from_pretrained(source, revision=REVISION).save_pretrained(out)
 
 
 def main():
@@ -113,16 +129,22 @@ def main():
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--epochs", type=int, default=3)
     train.add_argument("--smoke", action="store_true")
+    train.add_argument("--steps", type=int, default=2, help="Optimizer updates in smoke mode")
+    train.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    train.add_argument("--base-dir", type=Path, help="Local copy of the pinned base revision")
     export = commands.add_parser("merge")
     export.add_argument("adapter", type=Path)
     export.add_argument("out", type=Path)
+    export.add_argument("--base-dir", type=Path, help="Local copy of the pinned base revision")
     args = parser.parse_args()
     if args.command == "fit":
-        if args.epochs < 1:
-            parser.error("--epochs must be positive")
+        if args.epochs < 1 or args.steps < 1:
+            parser.error("--epochs and --steps must be positive")
+        if args.device == "cpu" and not args.smoke:
+            parser.error("Use --smoke for the two-layer CPU pilot")
         fit(args)
     else:
-        merge(args.adapter, args.out)
+        merge(args.adapter, args.out, args.base_dir)
 
 
 if __name__ == "__main__":

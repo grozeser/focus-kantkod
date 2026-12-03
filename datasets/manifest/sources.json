@@ -20,6 +20,14 @@
       "training_allowed": true,
       "cloud_training_allowed": true,
       "redistribution_allowed": true
+    },
+    {
+      "id": "focus-synthetic-container-v1",
+      "description": "Оригинальные иллюстрации для training.make_container_pilot",
+      "purpose": "Короткий LoRA-прогон по переполненным контейнерам и сложным отрицательным кадрам",
+      "training_allowed": true,
+      "cloud_training_allowed": true,
+      "redistribution_allowed": true
     }
   ]
 }
