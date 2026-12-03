@@ -38,8 +38,15 @@ def vision_worker(target, image):
     except (ImportError, AttributeError):
         return 3
     result_stream = sys.stdout
-    with redirect_stdout(sys.stderr):
-        result = analyze(Path(image), json.load(sys.stdin.buffer))
+    from src.vision.adapter import AnalysisError
+
+    try:
+        with redirect_stdout(sys.stderr):
+            result = analyze(Path(image), json.load(sys.stdin.buffer))
+    except AnalysisError as exc:
+        print(json.dumps({"code": exc.code, "detail": str(exc)}, ensure_ascii=True),
+              file=result_stream, flush=True)
+        return 4
     if hasattr(result, "model_dump"):
         result = result.model_dump(mode="json")
     print(json.dumps(result, ensure_ascii=True), file=result_stream, flush=True)

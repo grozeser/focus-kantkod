@@ -20,6 +20,9 @@ from .models import Health, VisionResult
 LOGGER = logging.getLogger(__name__)
 MOCK_VERSION = "fixture-1"
 MANIFEST_FILES = ("engine", "model", "projector")
+VISION_ERRORS = {
+    "analysis_timeout", "engine_unavailable", "frame_unreadable", "invalid_model_response", "invalid_zones",
+}
 
 
 def read_json(path):
@@ -213,6 +216,15 @@ class Runtime:
                 await process.wait()
         if process.returncode == 3:
             raise AnalysisError("vision_adapter_unavailable")
+        if process.returncode == 4:
+            try:
+                error = json.loads(raw)
+                code, detail = error["code"], error["detail"]
+                if code in VISION_ERRORS and isinstance(detail, str):
+                    LOGGER.warning("Vision analysis failed (%s): %s", code, detail)
+                    raise AnalysisError(code)
+            except (ValueError, KeyError, TypeError):
+                raise AnalysisError("invalid_model_response") from None
         if process.returncode != 0:
             raise AnalysisError("analysis_failed")
         return json.loads(raw)
