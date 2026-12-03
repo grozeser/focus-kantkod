@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtWidgets import QApplication
@@ -142,6 +142,11 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.tabs.currentIndex(), 0)
         self.assertEqual(window.current_incident["class_id"], "flooding")
         self.assertEqual(window.current_incident["observation_count"], 3)
+        window.resize(window.minimumSize())
+        APP.processEvents()
+        for control in (window.action, window.apply_action):
+            edge = control.mapTo(window, QPoint(control.width() - 1, control.height() - 1))
+            self.assertTrue(window.rect().contains(edge), control.accessibleName())
 
     def test_settings_and_help_persist_in_the_current_profile(self):
         profile = Path(self.directory.name)
