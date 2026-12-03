@@ -15,7 +15,7 @@ class VisionAdapterTest(unittest.TestCase):
     def setUp(self):
         scratch = self.enterContext(TemporaryDirectory())
         self.image = Path(scratch) / "frame.png"
-        Image.new("RGB", (200, 100)).save(self.image)
+        Image.new("RGB", (200, 100), "gray").save(self.image)
         self.enterContext(patch.dict(os.environ, {
             "FOCUS_LLAMA_URL": "http://127.0.0.1:8080", "FOCUS_LLAMA_TOKEN": "fixture",
         }))
@@ -35,6 +35,22 @@ class VisionAdapterTest(unittest.TestCase):
         self.assertEqual(result["findings"][0]["bbox_xyxy"], [30, 20, 110, 40])
         self.assertEqual(result["findings"][0]["zone_id"], "road")
         self.assertEqual(result["warnings"][0]["zone_id"], "sidewalk")
+
+    def test_near_black_zone_skips_model_and_keeps_visible_finding(self):
+        frame = Image.new("RGB", (200, 100), "gray")
+        frame.paste((12, 12, 12), (100, 0, 200, 100))
+        frame.save(self.image)
+        visible = adapter.ModelResponse.model_validate({"findings": [{
+            "class_id": "road_damage", "state": "detected", "evidence": "Повреждение покрытия",
+            "bbox_xyxy": [100, 200, 900, 600],
+        }], "warnings": []})
+        with patch.object(adapter, "ask_engine", return_value=visible) as engine:
+            result = adapter.analyze(self.image, {"road": [0, 0, 100, 100], "sidewalk": [100, 0, 200, 100]})
+        engine.assert_called_once()
+        self.assertEqual(result["frame_status"], "insufficient_view")
+        self.assertEqual(result["findings"][0]["zone_id"], "road")
+        self.assertEqual(result["warnings"][0]["reason_code"], "dark")
+        self.assertEqual(result["warnings"][0]["bbox_xyxy"], [100, 0, 200, 100])
 
     def test_rejects_bad_zone_before_any_request(self):
         with patch.object(adapter, "ask_engine") as call:

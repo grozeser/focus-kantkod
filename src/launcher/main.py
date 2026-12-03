@@ -15,7 +15,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 import uvicorn
 
 from src.backend.api import create_app
-from src.backend.runtime import child_command, hidden_process_flags, profile_lock
+from src.backend.runtime import ENGINE_STARTUP_TIMEOUT, child_command, hidden_process_flags, profile_lock
 from src.backend.model_update import install_model
 
 
@@ -94,6 +94,19 @@ def server_thread(server, listener):
         thread.join()
 
 
+def smoke_check(url, token):
+    request = Request(url + "/health", headers={"Authorization": "Bearer " + token})
+    opener = build_opener(ProxyHandler({}))
+    deadline = time.monotonic() + ENGINE_STARTUP_TIMEOUT + 5
+    while True:
+        with opener.open(request, timeout=5) as response:
+            health = json.load(response)
+        if health["status"] != "starting" or time.monotonic() >= deadline:
+            print(json.dumps(health, ensure_ascii=True))
+            return int(health["status"] != "ready")
+        time.sleep(0.2)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="Focus", description="Focus local backend and workstation launcher")
     mode = parser.add_mutually_exclusive_group()
@@ -157,14 +170,10 @@ def main():
             return 0 if server.started else 1
         with server_thread(server, listener):
             if args.smoke:
-                request = Request(url + "/health", headers={"Authorization": "Bearer " + token})
-                with build_opener(ProxyHandler({})).open(request, timeout=5) as response:
-                    health = json.load(response)
-                print(json.dumps(health, ensure_ascii=True))
-                return int(health["status"] == "unavailable")
+                return smoke_check(url, token)
             asset_root = Path(getattr(sys, "_MEIPASS", application_root())) / "assets"
             environment = {**os.environ, "FOCUS_API_URL": url, "FOCUS_API_TOKEN": token,
-                           "FOCUS_ASSETS_DIR": str(asset_root)}
+                           "FOCUS_ASSETS_DIR": str(asset_root), "FOCUS_PROFILE_DIR": str(data_dir)}
             if mock:
                 environment["FOCUS_DEMO_DIR"] = str(payload / "demo")
             # Only launch the supplied desktop entry point, and close the API when it exits.

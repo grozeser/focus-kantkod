@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QFile, QIODevice, QObject, QUrl, QUrlQuery
 from PySide6.QtNetwork import (
-    QHttpMultiPart, QHttpPart, QNetworkAccessManager, QNetworkReply, QNetworkRequest,
+    QHttpMultiPart, QHttpPart, QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest,
 )
 
 
@@ -59,6 +59,7 @@ class RemoteApi(QObject):
         self.base = address if url.path().rstrip("/").endswith("/api/v1") else address + "/api/v1"
         self.token = token
         self.network = QNetworkAccessManager(self)
+        self.network.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
 
     def request(self, method, route, callback, *, data=None, params=None, binary=False):
         if method == "PATCH" and route.startswith("/incidents/"):

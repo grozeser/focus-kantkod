@@ -122,6 +122,8 @@ class CameraMonitor:
         return self.results[request_id]
 
     async def run(self):
+        if not self.sources:
+            return
         try:
             while True:
                 now = asyncio.get_running_loop().time()

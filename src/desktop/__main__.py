@@ -20,7 +20,9 @@ def main(*, map_runtime_check=False):
         QTimer.singleShot(100, app.quit)
         return app.exec()
     api = RemoteApi(os.environ["FOCUS_API_URL"], os.environ.get("FOCUS_API_TOKEN", ""), app)
-    window = FocusWindow(api, os.environ.get("FOCUS_YANDEX_MAPS_KEY", "").strip(), demo=False)
+    profile = os.environ.get("FOCUS_PROFILE_DIR")
+    window = FocusWindow(api, os.environ.get("FOCUS_YANDEX_MAPS_KEY", "").strip(), demo=False,
+                         profile=Path(profile) if profile else None)
     demo = os.environ.get("FOCUS_DEMO_DIR")
     if demo and Path(demo).is_dir():
         window.demo_directory = Path(demo)

@@ -20,6 +20,8 @@ from .model_update import active_model
 
 LOGGER = logging.getLogger(__name__)
 MOCK_VERSION = "fixture-1"
+ENGINE_STARTUP_TIMEOUT = 120
+PROMPT_CACHE_MIB = 512
 MANIFEST_FILES = ("engine", "model", "projector")
 VISION_ERRORS = {
     "analysis_timeout", "engine_unavailable", "frame_unreadable", "invalid_model_response", "invalid_zones",
@@ -93,7 +95,7 @@ class Runtime:
         self.engine_url = None
         self.engine_key = None
         self.engine_started = None
-        self.startup_limit = 120
+        self.startup_limit = ENGINE_STARTUP_TIMEOUT
 
     def start(self):
         if self.mock:
@@ -131,7 +133,7 @@ class Runtime:
                 self.process = subprocess.Popen(
                     [str(manifest["engine"]), "--host", "127.0.0.1", "--port", str(port),
                      "--model", model_path, "--mmproj", str(projector_path),
-                     "--parallel", "1", "--ctx-size", "4096", "--no-webui"],
+                     "--parallel", "1", "--ctx-size", "4096", "--cache-ram", str(PROMPT_CACHE_MIB), "--no-webui"],
                     cwd=working_dir, env=env, stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT, creationflags=hidden_process_flags(),
                 )

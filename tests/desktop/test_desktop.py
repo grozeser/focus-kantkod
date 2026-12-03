@@ -12,6 +12,7 @@ from urllib.request import urlopen
 
 from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtGui import QPixmap
+from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtWidgets import QApplication
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -19,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from desktop.api import RemoteApi
 from desktop.demo import DemoApi
 from desktop.domain import CITY_TIME, hotspot_rows, priority, same_observation
-from desktop.window import FocusWindow, FramePreview, ROLE
+from desktop.window import FocusWindow, FramePreview, ROLE, display_time
 from desktop.yandex_map import ROOT, YandexMap
 
 
@@ -47,11 +48,31 @@ def request(api, method, route, **kwargs):
     return await_call(lambda callback: api.request(method, route, callback, **kwargs))
 
 
+def wait_until(condition):
+    timer = QTimer()
+    timer.setInterval(20)
+
+    def start(done):
+        def check():
+            if condition():
+                timer.stop()
+                done(None, None)
+        timer.timeout.connect(check)
+        timer.start()
+        check()
+
+    await_call(start)
+
+
 class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.directory = TemporaryDirectory(prefix="фокус-контроль-")
         self.addCleanup(self.directory.cleanup)
         self.demo = DemoApi(self.directory.name)
+
+    def test_api_never_uses_a_proxy_for_local_credentials(self):
+        api = RemoteApi("http://127.0.0.1:8765", "test-token")
+        self.assertEqual(api.network.proxy().type(), QNetworkProxy.ProxyType.NoProxy)
 
     def test_seeded_four_classes_and_persistence(self):
         rows, error = request(self.demo, "GET", "/incidents")
@@ -121,6 +142,27 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.tabs.currentIndex(), 0)
         self.assertEqual(window.current_incident["class_id"], "flooding")
         self.assertEqual(window.current_incident["observation_count"], 3)
+
+    def test_settings_and_help_persist_in_the_current_profile(self):
+        profile = Path(self.directory.name)
+        window = FocusWindow(self.demo, "configured", demo=True, profile=profile)
+        self.addCleanup(window.close)
+        window.open_help()
+        self.assertEqual(window.tabs.currentWidget(), window.settings_panel)
+        self.assertEqual(window.settings_panel.tabText(window.settings_panel.currentIndex()), "Справка")
+        window.settings_panel.refresh.setValue(20)
+        self.assertEqual(window.queue_timer.interval(), 20000)
+        window.settings_panel.online_map.click()
+        with patch.object(window.map_panel.probe, "start") as probe:
+            window.map_panel.open_map()
+            probe.assert_not_called()
+        self.assertIn("отключено", window.map_panel.status.text())
+
+        reopened = FocusWindow(self.demo, "configured", demo=True, profile=profile)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.queue_timer.interval(), 20000)
+        self.assertFalse(reopened.settings_panel.online_map.isChecked())
+        self.assertEqual(display_time("2026-12-03T22:15:00Z"), "04.12 00:15")
 
     def test_loopback_map_serves_only_its_assets(self):
         panel = YandexMap("")
@@ -214,18 +256,18 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.close)
         window.show()
         window.play_scenario()
-        await_call(lambda done: QTimer.singleShot(500, lambda: done(None, None)))
+        wait_until(window.alert.isVisible)
         self.assertTrue(window.alert.isVisible())
         self.assertIn("! Срочно", window.alert_label.text())
         incident_id = window.alert_id
         self.assertIn("!", window.queue.item(0).text())
         window.filter_group.setCurrentIndex(window.filter_group.findData("emergency"))
-        await_call(lambda done: QTimer.singleShot(240, lambda: done(None, None)))
+        wait_until(lambda: any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         self.assertEqual(window.queue.count(), 1)
         self.assertEqual(window.current_id, incident_id)
         self.assertTrue(any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         window.choose_after()
-        await_call(lambda done: QTimer.singleShot(450, lambda: done(None, None)))
+        wait_until(lambda: window.evidence.currentText() == "После работ")
         self.assertEqual(window.evidence.currentText(), "После работ")
         window.alert.hide()
         window.refresh_incidents()

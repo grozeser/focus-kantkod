@@ -65,6 +65,20 @@ def wait_job(api, job_id):
     pytest.fail("Analysis job did not complete")
 
 
+@pytest.mark.parametrize("status, exit_code", [("ready", 0), ("unavailable", 1)])
+def test_smoke_waits_for_the_model_terminal_status(monkeypatch, status, exit_code):
+    from src.launcher import main as launcher
+
+    states = iter(("starting", status))
+
+    class LocalApi:
+        def open(self, _request, timeout):
+            return io.BytesIO(json.dumps({"status": next(states)}).encode())
+
+    monkeypatch.setattr(launcher, "build_opener", lambda _handler: LocalApi())
+    assert launcher.smoke_check("http://127.0.0.1:8765/api/v1", "test-token") == exit_code
+
+
 def patch(api, incident_id, action, **fields):
     response = api.patch(API + f"/incidents/{incident_id}", json={"action": action, **fields})
     assert response.status_code == 200, response.text

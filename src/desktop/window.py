@@ -1,11 +1,10 @@
-from datetime import datetime
 from math import isfinite
 from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
 
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QImageReader, QPainter, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QFont, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -14,10 +13,11 @@ from PySide6.QtWidgets import (
 
 from .domain import (
     ACTIONS, CATEGORIES, CLASS_CATEGORIES, CLASSES, CLOSED, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS,
-    PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, priority,
+    PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, priority,
 )
 from .report import HotspotReport, fill_options
 from .monitoring import Monitoring
+from .settings import SettingsPanel
 from .yandex_map import YandexMap
 
 
@@ -65,10 +65,8 @@ def endpoint_id(value):
 def display_time(value):
     if not value:
         return "—"
-    try:
-        return datetime.fromisoformat(value).strftime("%d.%m %H:%M")
-    except (ValueError, TypeError):
-        return str(value)
+    timestamp = city_time(value)
+    return timestamp.strftime("%d.%m %H:%M") if timestamp else str(value)
 
 
 def coordinates(item):
@@ -138,7 +136,7 @@ class FramePreview(QGraphicsView):
 
 
 class FocusWindow(QMainWindow):
-    def __init__(self, api, maps_key, demo):
+    def __init__(self, api, maps_key, demo, *, profile=None):
         super().__init__()
         self.api = api
         self.demo = demo
@@ -153,6 +151,7 @@ class FocusWindow(QMainWindow):
         self.announced_urgent = set()
         self.alert_id = None
         self.loading_incidents = False
+        self.reload_incidents = False
         self.pending_imports = []
         self.active_path = None
         self.map_opened = False
@@ -162,7 +161,7 @@ class FocusWindow(QMainWindow):
         self.setMinimumSize(760, 550)
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
-        self.build(maps_key)
+        self.build(maps_key, profile)
         self.refresh_data()
         self.refresh_health()
         self.health_timer = QTimer(self)
@@ -172,9 +171,10 @@ class FocusWindow(QMainWindow):
         self.queue_timer.timeout.connect(self.refresh_incidents)
         if not self.demo:
             self.queue_timer.timeout.connect(self.refresh_monitor)
-        self.queue_timer.start(5000)
+        self.queue_timer.start(self.settings_panel.refresh.value() * 1000)
+        self.settings_panel.refresh_changed.connect(self.set_refresh_interval)
 
-    def build(self, maps_key):
+    def build(self, maps_key, profile):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(16, 14, 16, 12)
@@ -210,6 +210,12 @@ class FocusWindow(QMainWindow):
         if not self.demo:
             self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
+        self.settings_panel = SettingsPanel(profile)
+        self.tabs.addTab(self.settings_panel, "Настройки")
+        self.map_panel.set_online_enabled(self.settings_panel.online_map.isChecked())
+        self.settings_panel.map_changed.connect(self.map_panel.set_online_enabled)
+        QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
+        QShortcut(QKeySequence(QKeySequence.StandardKey.HelpContents), self, self.open_help)
         self.tabs.currentChanged.connect(self.open_tab)
         self.map_panel.selected.connect(self.select_on_map)
         layout.addWidget(self.tabs, 1)
@@ -220,6 +226,16 @@ class FocusWindow(QMainWindow):
         self.notice.setAccessibleName("Состояние операций")
         layout.addWidget(self.notice)
         self.setCentralWidget(content)
+
+    def set_refresh_interval(self, seconds):
+        self.queue_timer.setInterval(seconds * 1000)
+
+    def open_settings(self):
+        self.tabs.setCurrentWidget(self.settings_panel)
+
+    def open_help(self):
+        self.open_settings()
+        self.settings_panel.setCurrentIndex(self.settings_panel.count() - 1)
 
     def build_queue(self):
         pane = QSplitter()
@@ -386,12 +402,16 @@ class FocusWindow(QMainWindow):
 
     def refresh_incidents(self):
         if self.loading_incidents:
+            self.reload_incidents = True
             return
         self.loading_incidents = True
         self.api.request("GET", "/incidents", self.set_incidents)
 
     def set_incidents(self, result, error):
         self.loading_incidents = False
+        if self.reload_incidents:
+            self.reload_incidents = False
+            QTimer.singleShot(0, self, self.refresh_incidents)
         if isinstance(result, dict):
             result = result.get("items")
         if error or not isinstance(result, list):

@@ -55,6 +55,7 @@ class YandexMap(QWidget):
     def __init__(self, key, parent=None):
         super().__init__(parent)
         self.key = key
+        self.online_enabled = True
         self.server = None
         self.markers = []
         self.ready = False
@@ -70,18 +71,32 @@ class YandexMap(QWidget):
         self.status.setWordWrap(True)
         self.status.setObjectName("muted")
         self.view = None
-        retry = QPushButton("Повторить подключение")
-        retry.clicked.connect(self.open_map)
-        retry.setVisible(bool(key))
+        self.retry = QPushButton("Повторить подключение")
+        self.retry.clicked.connect(self.open_map)
+        self.retry.setVisible(bool(key))
         self.show_pending = QCheckBox("Показать сигналы на проверке")
         self.show_pending.setVisible(bool(key))
         self.show_pending.toggled.connect(lambda: self.set_markers(self.markers))
         layout = QVBoxLayout(self)
         layout.addWidget(self.status)
         layout.addStretch(1)
-        layout.addWidget(retry)
+        layout.addWidget(self.retry)
         layout.addWidget(self.show_pending)
         if not key:
+            self.status.setText("Для отображения Яндекс Карт укажите FOCUS_YANDEX_MAPS_KEY.")
+
+    def set_online_enabled(self, enabled):
+        if enabled == self.online_enabled:
+            return
+        self.online_enabled = enabled
+        self.retry.setVisible(enabled and bool(self.key))
+        self.show_pending.setVisible(enabled and bool(self.key))
+        if not enabled:
+            self.shutdown()
+            self.status.setText("Подключение к Яндекс Картам отключено в настройках.")
+        elif self.key:
+            self.status.setText("Нажмите «Повторить подключение», чтобы открыть Яндекс Карты.")
+        else:
             self.status.setText("Для отображения Яндекс Карт укажите FOCUS_YANDEX_MAPS_KEY.")
 
     def create_view(self):
@@ -103,10 +118,11 @@ class YandexMap(QWidget):
             self.selected.emit(incident_id)
 
     def open_map(self):
-        if not self.key:
+        if not self.key or not self.online_enabled:
             return
         if not self.runtime_checked:
             if self.probe.state() == QProcess.ProcessState.NotRunning:
+                self.probe.blockSignals(False)
                 self.status.setText("Проверяем запуск компонента карты…")
                 program, args = runtime_check_command()
                 self.probe_timer.start(12000)
@@ -191,6 +207,8 @@ class YandexMap(QWidget):
         Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
 
     def loaded(self, ok):
+        if self.view is None or not self.online_enabled:
+            return
         if not ok:
             self.status.setText("Страница Яндекс Карт не загрузилась.")
             return
@@ -198,6 +216,9 @@ class YandexMap(QWidget):
         self.poll_state(self.attempt, 30)
 
     def poll_state(self, attempt, remaining):
+        if attempt != self.attempt or self.view is None or not self.online_enabled:
+            return
+
         def receive(state):
             if attempt != self.attempt:
                 return
@@ -229,7 +250,14 @@ class YandexMap(QWidget):
         if self.probe.state() != QProcess.ProcessState.NotRunning:
             self.probe.waitForFinished(500)
         if self.view is not None:
+            self.view.loadFinished.disconnect(self.loaded)
             self.view.stop()
+            self.layout().removeWidget(self.view)
+            self.layout().insertStretch(1, 1)
+            self.view.hide()
+            self.view.deleteLater()
+            self.profile.deleteLater()
+            self.view = self.page = self.profile = None
         if self.server is not None:
             self.server.shutdown()
             self.server.server_close()

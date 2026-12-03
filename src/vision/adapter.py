@@ -18,6 +18,7 @@ Reason = Literal["insufficient_view", "dark", "blurred", "obstructed", "distant"
 Coordinate = Annotated[int, Field(strict=True, ge=0, le=1000)]
 Box = tuple[Coordinate, Coordinate, Coordinate, Coordinate]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+NEAR_BLACK_LUMINANCE = 20
 
 PROMPT = """Inspect this fixed urban camera image. Report only visible evidence in Russian.
 Classes: open_manhole (visible hole or displaced cover; shadows and closed lids are negatives),
@@ -176,6 +177,10 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
     for zone_id, crop in checked_zones(zones, *frame.size):
         image = frame.crop(crop)
         image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+        if image.convert("L").getextrema()[1] <= NEAR_BLACK_LUMINANCE:
+            warnings.append({"reason_code": "dark", "reason": "Участок почти полностью тёмный.",
+                             "bbox_xyxy": list(crop) if zone_id is not None else None, "zone_id": zone_id})
+            continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AnalysisError("analysis_timeout", "Frame analysis exceeded its deadline")
