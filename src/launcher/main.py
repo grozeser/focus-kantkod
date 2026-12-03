@@ -59,8 +59,13 @@ def desktop_worker():
     except ModuleNotFoundError as exc:
         if exc.name not in {"src.desktop", "src.desktop.__main__"}:
             raise
-        print("Desktop package src.desktop is missing. Run with --backend-only.", file=sys.stderr)
-        return 2
+        try:
+            desktop = importlib.import_module("src.vision.preview")
+        except ModuleNotFoundError as preview_error:
+            if preview_error.name not in {"src.vision.preview", "PySide6"}:
+                raise
+            print("Desktop modules are unavailable. Run with --backend-only.", file=sys.stderr)
+            return 2
     return desktop.main() or 0
 
 

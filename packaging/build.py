@@ -3,7 +3,7 @@ import hashlib
 import subprocess
 import sys
 from pathlib import Path
-from shutil import copytree
+from shutil import copyfile, copytree
 
 from make_demo import make_demo
 from python_licenses import collect
@@ -31,12 +31,13 @@ def build(args):
     if not args.probe:
         if args.payload is None:
             raise ValueError("Release requires --payload with the approved model and demo files")
-        adapter = validate(args.payload)
+        adapter = validate(args.payload, require_capture=not args.vision_preview)
+        desktop = "src.vision.preview" if args.vision_preview else "src.desktop.__main__"
         subprocess.run(
-            [sys.executable, "-c", "from src.desktop.__main__ import main; assert callable(main)"],
+            [sys.executable, "-c", f"from {desktop} import main; assert callable(main)"],
             cwd=ROOT, check=True,
         )
-        command.extend(["--hidden-import", "src.desktop.__main__", "--hidden-import", adapter])
+        command.extend(["--hidden-import", desktop, "--hidden-import", adapter])
         if (ROOT / "assets" / "maps").is_dir():
             command.extend(["--add-data", "assets/maps:assets/maps"])
     subprocess.run([*command, "src/launcher/__main__.py"], cwd=ROOT, check=True)
@@ -53,9 +54,13 @@ def build(args):
     if args.probe:
         make_demo(payload / "demo")
     collect(bundle / "licenses" / "python")
+    if args.vision_preview:
+        copyfile(ROOT / "packaging" / "qt-notice.txt", bundle / "licenses" / "Qt-Notice.txt")
     defines = [f"/DBuildDir={bundle}", f"/DAppVersion={APP_VERSION}", f"/O{out}"]
     if args.probe:
         defines.append("/DProbeBuild")
+    elif args.vision_preview:
+        defines.append("/DVisionPreviewBuild")
     subprocess.run([str(iscc), *defines, str(ROOT / "packaging" / "focus.iss")], cwd=ROOT, check=True)
     setup = out / "Setup.exe"
     with setup.open("rb") as source:
@@ -70,7 +75,10 @@ if __name__ == "__main__":
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--work", type=Path, default=ROOT / "build")
     parser.add_argument("--payload", type=Path)
-    parser.add_argument("--probe", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--probe", action="store_true")
+    mode.add_argument("--vision-preview", action="store_true",
+                      help="Package local image analysis with the interim desktop interface")
     options = parser.parse_args()
     if sys.platform != "win32" or sys.maxsize < 2**32:
         parser.error("Use 64-bit Python on Windows")
