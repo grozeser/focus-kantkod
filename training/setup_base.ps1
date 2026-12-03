@@ -1,7 +1,10 @@
-param([string]$Payload = 'local/base-payload')
+param(
+    [string]$Payload = 'local/base-payload',
+    [string]$ModelManifest = (Join-Path $PSScriptRoot 'model-base.json')
+)
 
 $ErrorActionPreference = 'Stop'
-$model = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $PSScriptRoot 'model-base.json') | ConvertFrom-Json
+$model = Get-Content -Raw -Encoding utf8 -LiteralPath $ModelManifest | ConvertFrom-Json
 $root = (New-Item -ItemType Directory -Force -Path $Payload).FullName
 $manifestPath = Join-Path $root 'model.json'
 if (Test-Path -LiteralPath $manifestPath) {
@@ -29,7 +32,9 @@ function Get-VerifiedFile([string]$Url, [string]$Path, [string]$Expected) {
 
 $llamaDir = Join-Path $root 'llama'
 $engine = Join-Path $llamaDir $model.files.engine.filename
-if (-not (Test-Hash $engine $model.files.engine.sha256)) {
+$neededDlls = @('ggml.dll', 'ggml-base.dll', 'ggml-cpu-x64.dll', 'llama.dll', 'mtmd.dll', 'libomp140.x86_64.dll')
+$missingDlls = @($neededDlls | Where-Object { !(Test-Path -PathType Leaf -LiteralPath (Join-Path $llamaDir $_)) })
+if ($missingDlls.Count -or -not (Test-Hash $engine $model.files.engine.sha256)) {
     $archive = Join-Path $root 'llama-b8188.zip'
     Get-VerifiedFile $model.files.engine_archive.url $archive $model.files.engine_archive.sha256
     Expand-Archive -LiteralPath $archive -DestinationPath $llamaDir -Force
@@ -43,7 +48,10 @@ $null = New-Item -ItemType Directory -Force -Path (Join-Path $root 'weights')
 $checksums = @{engine = $model.files.engine.sha256}
 foreach ($key in @('model', 'projector')) {
     $file = $model.files.$key
-    $url = "https://huggingface.co/$($model.gguf_repo)/resolve/$($model.gguf_revision)/$($file.filename)?download=true"
+    $url = $file.url
+    if (!$url) {
+        $url = "https://huggingface.co/$($model.gguf_repo)/resolve/$($model.gguf_revision)/$($file.filename)?download=true"
+    }
     Get-VerifiedFile $url (Join-Path $root "weights/$($file.filename)") $file.sha256
     $checksums[$key] = $file.sha256
 }
@@ -57,4 +65,4 @@ $manifest = @{
 }
 $manifest | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath "$manifestPath.part"
 Move-Item -LiteralPath "$manifestPath.part" -Destination $manifestPath -Force
-Write-Output "Base Qwen payload ready at $root"
+Write-Output "$($model.version) payload ready at $root"

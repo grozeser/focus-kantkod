@@ -1,5 +1,7 @@
 # Анализ кадров и обучение Qwen3‑VL
 
+[Результаты Windows и прогона LoRA](RESULTS.md) содержат сравнение базовых версий, измерения и статус приёмки.
+
 ## Локальный прогон на Windows
 
 Из корня репозитория установите локальные зависимости в виртуальное окружение и создайте иллюстрации для проверки.
@@ -26,9 +28,16 @@ python -m training.benchmark local/synthetic/labels.jsonl local/llama/llama-serv
 
 Для установщика № 3 использует структуру из `packaging/model.example.json`. Для базового варианта перенесите версию и SHA‑256 из `training/model-base.json`. Дополните манифест хешем комплектного FFmpeg и приложите исходные уведомления о лицензиях Qwen (Apache‑2.0) и llama.cpp (MIT). Успешный запуск Windows-движка подтверждает совместимость базовой пары весов и проектора. Карточку оператора и полный установщик нужно проверять после интеграции ветки интерфейса.
 
+Для воспроизведения пилота скачайте оба файла GGUF из [экспериментального релиза](https://github.com/grozeser/focus/releases/tag/vision-container-pilot-v0.1.0) под командной учётной записью GitHub и положите их в `local/container-pilot/weights`. Скрипт проверит SHA‑256 и создаст отдельный профиль модели.
+
+```powershell
+& .\training\setup_base.ps1 -Payload local/container-pilot -ModelManifest training/model-container-pilot.json
+python -m src.launcher --backend-only --payload local/container-pilot
+```
+
 ## Короткое обучение и основной цикл
 
-Рабочий пресет RunPod использует Python 3.12 и образ `runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404` с PyTorch 2.8 и CUDA 12.8. На GPU нужна поддержка BF16. Начальный вариант — SFT с LoRA на attention-проекциях языковых слоёв, визуальная часть заморожена. Конфигурация, seed, версии и SHA‑256 манифеста сохраняются в `run.json`. Лучший чекпоинт выбирается по validation loss. Для QLoRA понадобится отдельная проверка.
+Проверенный пресет RunPod использует Python 3.12, RTX 3090 и шаблон `runpod/pytorch:2.2.0-cu1320-torch280-ubuntu2404`. В Pod фактически работал PyTorch `2.8.0+cu129`. На GPU нужна поддержка BF16. Начальный вариант — SFT с LoRA на attention-проекциях языковых слоёв, визуальная часть заморожена. Конфигурация, seed, версии и SHA‑256 манифеста сохраняются в `run.json`. Лучший чекпоинт выбирается по validation loss. Для QLoRA понадобится отдельная проверка.
 
 Запускайте под согласованным лимитом по тарифу выбранного Pod. Например, `timeout 45m` ограничивает процесс обучения, а Pod продолжает начислять оплату до остановки. До старта запишите стоимость часа, верхний предел и время остановки. Сохраняйте результаты в `/workspace`, скопируйте их из Pod и проверьте состояние GPU и хранилища в кабинете после прогона. Для синтетической проверки достаточно двух шагов обучения.
 
@@ -50,13 +59,13 @@ python -m training.make_container_pilot /workspace/focus-containers
 timeout 30m python -m training.lora fit /workspace/focus-containers/labels.jsonl /workspace/focus-container-run --smoke --steps 8
 ```
 
-Короткий вариант на CPU запускается с `--device cpu --smoke`. В нём обучаются два последних языковых слоя с рангом 8. Для проверки локальной копии базы добавьте `--base-dir /path/to/qwen3-vl-2b` при обучении и слиянии. Модель и projector для повседневного запуска берутся из базового комплекта, пока результат специализированного прогона проходит сравнение.
+Короткий вариант на CPU запускается с `--device cpu --smoke`. В нём обучаются два последних языковых слоя с рангом 8. Для локального слияния нужны PyTorch и совместимая Torchvision, например `torch==2.8.0+cpu` и `torchvision==0.23.0+cpu` на Windows. Для локальной копии базы добавьте `--base-dir /path/to/qwen3-vl-2b` при обучении и слиянии. Модель и проектор по умолчанию берутся из базового комплекта.
 
 ```bash
 git -C "$LLAMA_CPP" checkout 36a7a6589
-python -m pip install -r "$LLAMA_CPP/requirements/requirements-convert_hf_to_gguf.txt"
+python -m pip install sentencepiece==0.2.1 protobuf==4.25.9
 python "$LLAMA_CPP/convert_hf_to_gguf.py" /workspace/focus-smoke-merged --outtype f16 --outfile /workspace/focus-f16.gguf
-python "$LLAMA_CPP/convert_hf_to_gguf.py" /workspace/focus-smoke-merged --mmproj --outtype f16 --outfile /workspace/focus-mmproj.gguf
+python "$LLAMA_CPP/convert_hf_to_gguf.py" /workspace/focus-smoke-merged --mmproj --outtype q8_0 --outfile /workspace/focus-mmproj.gguf
 "$LLAMA_BUILD/bin/llama-quantize" /workspace/focus-f16.gguf /workspace/focus-q4-k-m.gguf Q4_K_M
 sha256sum /workspace/focus-f16.gguf /workspace/focus-q4-k-m.gguf /workspace/focus-mmproj.gguf
 ```

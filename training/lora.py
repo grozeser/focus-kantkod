@@ -113,11 +113,12 @@ def merge(adapter, out, base_dir):
     if out.exists():
         raise FileExistsError(out)
     source = base_dir or BASE
+    processor = AutoProcessor.from_pretrained(source, revision=REVISION)
     base = Qwen3VLForConditionalGeneration.from_pretrained(source, revision=REVISION, dtype=torch.float32)
     merged = PeftModel.from_pretrained(base, adapter).merge_and_unload(safe_merge=True)
     merged.config.use_cache = True
     merged.to(torch.bfloat16).save_pretrained(out, safe_serialization=True)
-    AutoProcessor.from_pretrained(source, revision=REVISION).save_pretrained(out)
+    processor.save_pretrained(out)
 
 
 def main():
