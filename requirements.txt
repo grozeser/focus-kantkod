@@ -1,4 +1,6 @@
 fastapi==0.165.1
+# FastAPI 0.165.1 calls the logging API with the 1.45 signature.
+opentelemetry-api==1.45.3
 pydantic==2.14.4
 uvicorn==0.55.0
 python-multipart==0.0.34

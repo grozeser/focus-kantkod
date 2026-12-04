@@ -6,7 +6,7 @@
 
 | Версия | Где найти |
 | --- | --- |
-| v0.3.4 · командное демо | [Windows x64, инструкция и контрольная сумма](https://github.com/grozeser/focus/releases/tag/v0.3.4-demo) |
+| v0.3.4 · командное демо | [Windows x64, инструкция и контрольная сумма](https://github.com/grozeser/focus/releases/tag/v0.3.4) |
 | v0.3.3 · почта и автоматические заявки | [Windows x64](https://github.com/grozeser/focus/releases/tag/v0.3.3-demo) |
 | v0.3.2 · контрольные кадры | [Сборки Windows и macOS](https://github.com/grozeser/focus/actions/runs/47354065253) |
 | v0.3.1 · маршрутизация | [Исходники](https://github.com/grozeser/focus/tree/v0.3.1) |
