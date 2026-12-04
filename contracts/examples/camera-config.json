@@ -5,6 +5,7 @@
     "location": null,
     "interval_seconds": 30,
     "rtsp_url": "rtsp://127.0.0.1:8554/focus",
+    "agents": ["open_manhole", "flooding", "road_damage"],
     "zones": {"road": [0, 0, 128, 88]}
   }
 ]

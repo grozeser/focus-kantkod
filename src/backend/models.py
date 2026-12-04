@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, model_validator
 
 API_VERSION = "0.2.0"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 SCHEMA_VERSION = 2
 Interval = Annotated[int, Field(ge=1, le=3600)]
 Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]
@@ -52,6 +52,7 @@ class CameraView(Input):
 
 class Camera(CameraView):
     zones: dict = Field(default_factory=dict)
+    agents: Annotated[frozenset[ClassId], Field(min_length=1)] | None = None
     interval_seconds: Interval = 30
     rtsp_url: SecretStr | None = None
 

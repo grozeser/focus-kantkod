@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+from src.vision.agents import EVENT_AGENTS
+
 
 CLASSES = {
     "open_manhole": "Открытый люк",
@@ -62,17 +64,11 @@ def category(incident):
 def priority(incident):
     kind = incident.get("class_id")
     supplied = incident.get("priority")
-    if kind == "fire_smoke":
-        level = "urgent"
-        reason = "На кадре есть признаки дыма или пламени. Оператор должен проверить сигнал."
-    elif supplied in PRIORITIES:
-        level = supplied
-        reason = incident.get("priority_reason") or "Приоритет указан службой."
-    elif kind == "open_manhole":
-        level, reason = "high", "Открытый люк требует проверки и ограждения."
-    else:
-        level, reason = "normal", "Стандартная проверка оператором."
-    return level, reason
+    if kind != "fire_smoke" and supplied in PRIORITIES:
+        return supplied, incident.get("priority_reason") or "Приоритет указан службой."
+    if agent := EVENT_AGENTS.get(kind):
+        return agent.priority, agent.operator_hint
+    return "normal", "Стандартная проверка оператором."
 
 
 def city_time(value):

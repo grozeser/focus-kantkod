@@ -41,8 +41,8 @@ Compression=none
 Compression=lzma2/fast
 SolidCompression=yes
 #else
-Compression=lzma2
-SolidCompression=yes
+Compression=lzma2/fast
+SolidCompression=no
 #endif
 DiskSpanning=no
 OutputBaseFilename=Setup

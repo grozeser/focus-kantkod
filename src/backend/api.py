@@ -79,7 +79,7 @@ def image_dimensions(path):
     return extension, width, height
 
 
-async def work_queue(store, runtime):
+async def work_queue(store, runtime, camera_agents):
     while True:
         await asyncio.to_thread(runtime.poll)
         frame = store.claim(runtime.model_version) if runtime.status != "starting" else None
@@ -93,7 +93,9 @@ async def work_queue(store, runtime):
             _, width, height = await asyncio.to_thread(image_dimensions, image_path)
             if (width, height) != (frame["width"], frame["height"]):
                 raise AnalysisError("frame_unreadable")
-            result = await runtime.analyze(image_path, json.loads(frame["zones"] or "{}"), width, height)
+            agents = camera_agents.get(frame["camera_id"])
+            scopes = {"agents": agents} if agents is not None else {}
+            result = await runtime.analyze(image_path, json.loads(frame["zones"] or "{}"), width, height, **scopes)
             store.finish(frame, result)
         except AnalysisError as exc:
             store.fail(frame["job_id"], exc.code)
@@ -137,7 +139,8 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                 elif camera["monitoring"] and camera_id not in monitor.sources:
                     store.connection(camera_id, "unavailable", "camera_source_unconfigured")
             runtime.start()
-            tasks = [asyncio.create_task(worker) for worker in (work_queue(store, runtime), monitor.run())]
+            camera_agents = {camera.id: camera.agents for camera in cameras if camera.agents is not None}
+            tasks = [asyncio.create_task(worker) for worker in (work_queue(store, runtime, camera_agents), monitor.run())]
             try:
                 yield
             finally:

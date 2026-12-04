@@ -13,6 +13,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
+from src.vision.agents import EVENT_AGENTS
+
 ClassId = Literal["open_manhole", "flooding", "overflowing_container", "road_damage", "fire_smoke"]
 Reason = Literal["insufficient_view", "dark", "blurred", "obstructed", "distant", "uncertain_object"]
 Coordinate = Annotated[int, Field(strict=True, ge=0, le=1000)]
@@ -87,18 +89,30 @@ def engine_endpoint():
     return url.rstrip("/") + "/v1/chat/completions"
 
 
-def ask_engine(endpoint, image, timeout):
+def ask_engine(endpoint, image, timeout, *, agents=None):
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=92)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    schema = ModelResponse.model_json_schema()
+    prompt = PROMPT
+    if agents is not None:
+        schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = list(agents)
+        rules = "\n".join(f"{name}: {EVENT_AGENTS[name].visual_rule}" for name in agents)
+        prompt = (
+            f"Inspect this camera image for these configured events only. Describe visible evidence in Russian.\n{rules}\n"
+            "Use detected for clear evidence and uncertain for ambiguous evidence. Give integer boxes from 0 to 1000 "
+            "as left, top, right, bottom. Warn when blur, darkness, obstruction or distance prevents assessing "
+            "the configured events. Use empty arrays when there is no relevant evidence and the area is readable. "
+            "Return findings and warnings arrays."
+        )
     data = {
         "model": "focus",
         "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}},
-            {"type": "text", "text": PROMPT},
+            {"type": "text", "text": prompt},
         ]}],
         "response_format": {"type": "json_schema", "json_schema": {
-            "name": "focus_vision", "strict": True, "schema": ModelResponse.model_json_schema(),
+            "name": "focus_vision", "strict": True, "schema": schema,
         }},
         "temperature": 0,
         "max_tokens": 1024,
@@ -167,6 +181,10 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
     """Return original-frame pixel coordinates in the backend vision contract."""
     deadline = time.monotonic() + timeout
     endpoint = engine_endpoint()
+    scope = os.environ.get("FOCUS_VISION_AGENTS")
+    agents = tuple(scope.split(",")) if scope else None
+    if agents is not None and not set(agents) <= EVENT_AGENTS.keys():
+        raise AnalysisError("invalid_zones", "Unknown configured event agent")
     try:
         with Image.open(image_path) as source:
             frame = source.convert("RGB")
@@ -184,7 +202,8 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AnalysisError("analysis_timeout", "Frame analysis exceeded its deadline")
-        result = ask_engine(endpoint, image, remaining)
+        scopes = {"agents": agents} if agents is not None else {}
+        result = ask_engine(endpoint, image, remaining, **scopes)
         for finding in result.findings:
             item = finding.model_dump()
             item.update(bbox_xyxy=to_pixels(finding.bbox_xyxy, crop), zone_id=zone_id)

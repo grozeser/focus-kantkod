@@ -192,13 +192,20 @@ class Runtime:
                 return match["result"]
         return {"frame_status": "no_findings", "findings": []}
 
-    async def analyze(self, image: Path, zones, width, height):
+    async def analyze(self, image: Path, zones, width, height, *, agents=None):
         if not image.is_file():
             raise AnalysisError("frame_unreadable")
         try:
+            scopes = {"agents": agents} if agents is not None else {}
             raw = (await asyncio.to_thread(self.mock_result, image) if self.mock
-                   else await self._call_adapter(image, zones))
+                   else await self._call_adapter(image, zones, **scopes))
             result = VisionResult.model_validate(raw)
+            if agents is not None:
+                findings = [item for item in result.findings if item.class_id in agents]
+                status = result.frame_status
+                if status == "findings_present" and not findings:
+                    status = "insufficient_view" if result.warnings else "no_findings"
+                result = result.model_copy(update={"findings": findings, "frame_status": status})
             boxes = [item.bbox_xyxy for item in (*result.findings, *result.warnings)
                      if item.bbox_xyxy is not None]
             for left, top, right, bottom in boxes:
@@ -210,10 +217,13 @@ class Runtime:
         except OSError:
             raise AnalysisError("frame_unreadable") from None
 
-    async def _call_adapter(self, image, zones):
+    async def _call_adapter(self, image, zones, *, agents=None):
         env = os.environ.copy()
+        env.pop("FOCUS_VISION_AGENTS", None)
         env.update(FOCUS_LLAMA_URL=self.engine_url, FOCUS_LLAMA_TOKEN=self.engine_key,
                    FOCUS_MODEL_VERSION=self.model_version)
+        if agents is not None:
+            env["FOCUS_VISION_AGENTS"] = ",".join(sorted(agents))
         process = await asyncio.create_subprocess_exec(
             *child_command("--vision-worker", self.adapter, str(image)),
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

@@ -105,3 +105,14 @@ class VisionAdapterTest(unittest.TestCase):
         self.assertEqual(sent.full_url, "http://127.0.0.1:8080/v1/chat/completions")
         self.assertEqual(sent.get_header("Authorization"), "Bearer fixture")
         self.assertEqual(json.loads(sent.data)["response_format"]["type"], "json_schema")
+
+    def test_scoped_agent_limits_model_request(self):
+        with patch.dict(os.environ, {"FOCUS_VISION_AGENTS": "flooding"}), patch.object(adapter, "build_opener") as opener:
+            request = opener.return_value.open
+            response = request.return_value.__enter__.return_value
+            response.read.return_value = b'{"choices":[{"message":{"content":"{\\"findings\\":[],\\"warnings\\":[]}"}}]}'
+            adapter.analyze(self.image, {})
+        sent = json.loads(request.call_args.args[0].data)
+        schema = sent["response_format"]["json_schema"]["schema"]
+        self.assertEqual(schema["$defs"]["Finding"]["properties"]["class_id"]["enum"], ["flooding"])
+        self.assertIn("standing water", sent["messages"][0]["content"][1]["text"])

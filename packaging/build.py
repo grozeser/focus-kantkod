@@ -31,7 +31,7 @@ def build(args):
     if not args.probe:
         if args.payload is None and not args.workstation_preview:
             raise ValueError("Release requires --payload with the approved model and demo files")
-        adapter = (validate(args.payload, require_capture=not args.vision_preview) if args.payload
+        adapter = (validate(args.payload, require_capture=not (args.vision_preview or args.external_ffmpeg)) if args.payload
                    else "src.vision.adapter")
         desktop = "src.vision.preview" if args.vision_preview else "src.desktop.__main__"
         subprocess.run(
@@ -82,6 +82,8 @@ if __name__ == "__main__":
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--work", type=Path, default=ROOT / "build")
     parser.add_argument("--payload", type=Path)
+    parser.add_argument("--external-ffmpeg", action="store_true",
+                        help="Package real inference and the operator UI with an externally supplied RTSP decoder")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--probe", action="store_true")
     mode.add_argument("--workstation-preview", action="store_true",

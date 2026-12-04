@@ -65,6 +65,21 @@ def wait_job(api, job_id):
     pytest.fail("Analysis job did not complete")
 
 
+def test_camera_routes_enabled_agents_and_keeps_unscoped_imports(tmp_path, payload):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "cameras.json").write_text(json.dumps([
+        {"id": "demo-1", "name": "Test camera", "agents": ["flooding"]},
+    ]), encoding="utf-8")
+    with client(profile, payload) as api:
+        routed = wait_job(api, submit(api, upload(api, payload, "02-flooding")))
+        disabled = wait_job(api, submit(api, upload(api, payload, "05-container")))
+        unscoped = wait_job(api, submit(api, upload(api, payload, "05-container", camera=None)))
+    assert [item["class_id"] for item in routed["result"]["findings"]] == ["flooding"]
+    assert disabled["result"] == {"frame_status": "no_findings", "findings": [], "warnings": []}
+    assert [item["class_id"] for item in unscoped["result"]["findings"]] == ["overflowing_container"]
+
+
 @pytest.mark.parametrize("status, exit_code", [("ready", 0), ("unavailable", 1)])
 def test_smoke_waits_for_the_model_terminal_status(monkeypatch, status, exit_code):
     from src.launcher import main as launcher
