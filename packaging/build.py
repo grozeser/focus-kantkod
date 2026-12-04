@@ -3,10 +3,10 @@ import hashlib
 import subprocess
 import sys
 from pathlib import Path
-from shutil import copyfile, copytree
+from shutil import copytree
 
 from make_demo import make_demo
-from python_licenses import collect
+from python_licenses import collect, write_qt_notice
 from validate_payload import validate
 
 from src.backend.models import APP_VERSION
@@ -24,7 +24,7 @@ def build(args):
     for folder in (out, spec, frozen):
         folder.mkdir(parents=True, exist_ok=True)
     command = [
-        sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir",
+        sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", "--onedir",
         "--name", "Focus", "--paths", str(ROOT), "--specpath", str(spec),
         "--workpath", str(work / "compile"), "--distpath", str(frozen),
         "--collect-submodules", "uvicorn", "--exclude-module", "tkinter",
@@ -61,7 +61,7 @@ def build(args):
         (payload / "mock-preview").touch()
     collect(bundle / "licenses" / "python")
     if not args.probe:
-        copyfile(ROOT / "packaging" / "qt-notice.txt", bundle / "licenses" / "Qt-Notice.txt")
+        write_qt_notice(bundle / "licenses" / "Qt-Notice.txt")
     defines = [f"/DBuildDir={bundle}", f"/DAppVersion={APP_VERSION}", f"/O{out}"]
     if args.probe:
         defines.append("/DProbeBuild")
