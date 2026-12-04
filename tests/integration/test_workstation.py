@@ -171,6 +171,26 @@ def test_mailbox_tracks_only_operator_exceptions_and_service_replies(tmp_path, p
         assert closed["sent_at"] == initial and closed["after_frame_id"]
 
 
+def test_dispatch_accepts_visible_evidence_next_to_an_unreadable_zone(tmp_path, payload, monkeypatch):
+    async def frame_with_partial_visibility(*_args, **_kwargs):
+        return VisionResult.model_validate({
+            "frame_status": "insufficient_view",
+            "findings": [{"class_id": "open_manhole", "state": "detected", "evidence": "На дороге открыт люк.",
+                          "zone_id": "road", "bbox_xyxy": [5, 5, 25, 25]}],
+            "warnings": [{"reason_code": "blurred", "reason": "Площадка размыта.",
+                          "zone_id": "bin", "bbox_xyxy": [80, 5, 120, 25]}],
+        })
+
+    monkeypatch.setattr(Runtime, "analyze", frame_with_partial_visibility)
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
+    app = create_app(tmp_path / "partial-view", payload, "integration-token", mock=True, direct_mail=True)
+    with TestClient(app, headers=HEADERS) as api:
+        assert wait_job(api, submit(api, upload(api, payload, "01-open-manhole")))["status"] == "done"
+        assert len(api.get(API + "/incidents").json()) == 1
+        assert len(api.get(API + "/mail").json()) == 2
+        assert api.get(API + "/review-items").json() == []
+
+
 def test_camera_routes_enabled_agents_and_keeps_unscoped_imports(tmp_path, payload):
     profile = tmp_path / "profile"
     profile.mkdir()

@@ -127,19 +127,21 @@ def test_backlog_discards_only_older_automatic_jobs(tmp_path, payload, monkeypat
     monkeypatch.setattr(Runtime, "analyze", slow)
     with client(profile, payload) as api:
         try:
-            route = API + "/cameras/demo-1/capture"
-            assert api.post(route).status_code == 202
+            camera = API + "/cameras/demo-1"
+            assert api.patch(camera, json={"monitoring": True}).is_success
             assert analyzing.wait(3)
-            last_frame = state(api)["last_frame_id"]
-            for _ in range(2):
-                assert api.post(route).status_code == 202
-                last_frame = until(lambda: (value := state(api)["last_frame_id"]) != last_frame and value)
-            assert state(api)["skipped_frames"] == 1
+            receipt = api.post(camera + "/capture").raise_for_status().json()
+            manual_route = API + f'/captures/{receipt["id"]}'
+            manual = until(lambda: result if (result := api.get(manual_route).json())["status"] == "done" else None)
+            until(lambda: state(api)["skipped_frames"] > 0)
+            assert api.patch(camera, json={"monitoring": False}).is_success
             assert "private-test-value" not in api.get(API + "/cameras").text
             with Store(profile).connect() as db:
-                active = db.execute("SELECT status, frame_id FROM job WHERE automatic=1").fetchall()
-            assert sorted(row["status"] for row in active) == ["failed", "queued", "running"]
-            assert next(row["frame_id"] for row in active if row["status"] == "queued") == last_frame
+                statuses = [row["status"] for row in db.execute("SELECT status FROM job WHERE automatic=1")]
+                manual_job = db.execute("SELECT status, automatic FROM job WHERE id=?", (manual["job_id"],)).fetchone()
+            assert statuses.count("running") == statuses.count("queued") == 1
+            assert statuses.count("failed") >= 1
+            assert tuple(manual_job) == ("queued", 0)
         finally:
             released.set()
 

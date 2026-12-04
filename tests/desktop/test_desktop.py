@@ -355,7 +355,7 @@ class DesktopTests(unittest.TestCase):
         wait_until(lambda: any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         self.assertEqual(window.queue.count(), 1)
         self.assertEqual(window.current_id, incident_id)
-        self.assertTrue(window.incident_clock_timer.isActive())
+        self.assertTrue(window.detail_timer.isActive())
         self.assertTrue(window.incident_clock_label.text().startswith("С регистрации · "))
         self.assertTrue(any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         window.choose_after()
