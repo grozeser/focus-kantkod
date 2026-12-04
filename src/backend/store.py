@@ -198,7 +198,8 @@ class Store:
         with self.connect(write=True) as db:
             db.execute("UPDATE camera SET connection_status=?, error_code=? WHERE id=?", (status, error, camera_id))
 
-    def put_frame(self, staged, extension, filename, camera_id, captured_at, width, height, *, received_at=None):
+    def put_frame(self, staged, extension, filename, camera_id, captured_at, width, height, *, received_at=None,
+                  manual_capture=False):
         frame_id = str(uuid4())
         dest = self.frames / (frame_id + extension)
         try:
@@ -210,19 +211,19 @@ class Store:
                            (frame_id, camera_id, filename, dest.name, captured_at, utc_now(), width, height, received_at))
                 staged.replace(dest)
                 if received_at is not None:
-                    self._submit_capture(db, frame_id, camera_id, received_at)
+                    self._submit_capture(db, frame_id, camera_id, received_at, automatic=not manual_capture)
         except BaseException:
             dest.unlink(missing_ok=True)
             raise
         return frame_id
 
     @staticmethod
-    def _submit_capture(db, frame_id, camera_id, received_at):
+    def _submit_capture(db, frame_id, camera_id, received_at, *, automatic=True):
         replaced = db.execute(
             """UPDATE job SET status='failed', error_code='capture_superseded'
                WHERE automatic=1 AND status='queued' AND frame_id IN
                (SELECT id FROM frame WHERE camera_id=?)""", (camera_id,),
-        ).rowcount
+        ).rowcount if automatic else 0
         db.execute(
             """UPDATE camera SET last_frame_at=?, last_frame_id=?, connection_status='online',
                error_code=NULL, skipped_frames=skipped_frames+? WHERE id=?""",
@@ -230,7 +231,7 @@ class Store:
         )
         db.execute(
             """INSERT INTO job(id, frame_id, status, submitted_at, automatic)
-               VALUES (?, ?, 'queued', ?, 1)""", (str(uuid4()), frame_id, utc_now()),
+               VALUES (?, ?, 'queued', ?, ?)""", (str(uuid4()), frame_id, utc_now(), int(automatic)),
         )
 
     def frame(self, frame_id):
@@ -262,7 +263,7 @@ class Store:
         try:
             with self.connect(write=True, timeout=0) as db:
                 row = db.execute(
-                    """SELECT job.id AS job_id, frame.*, camera.zones FROM job
+                    """SELECT job.id AS job_id, job.automatic, frame.*, camera.zones FROM job
                        JOIN frame ON frame.id=job.frame_id LEFT JOIN camera ON camera.id=frame.camera_id
                        WHERE job.status='queued' ORDER BY job.submitted_at, job.id LIMIT 1"""
                 ).fetchone()

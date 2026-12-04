@@ -10,6 +10,13 @@ VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 PARTS = {"model": "weights.gguf", "projector": "projector.gguf"}
 
 
+def model_image_edge(package):
+    value = json.loads((package / "model.json").read_text(encoding="utf-8-sig")).get("image_edge", 768)
+    if type(value) is not int or value not in (384, 512, 768):
+        raise ValueError("Недопустимый размер кадра модели.")
+    return value
+
+
 def checked_manifest(package):
     root = package.resolve()
     document = json.loads((root / "model.json").read_text(encoding="utf-8-sig"))
@@ -48,6 +55,7 @@ def verified_copy(source, destination, expected):
 
 def install_model(profile, package):
     version, files = checked_manifest(package)
+    image_edge = model_image_edge(package)
     root = profile / "models"
     root.mkdir(exist_ok=True, parents=True)
     installed = root / version
@@ -60,7 +68,8 @@ def install_model(profile, package):
         model.mkdir()
         for role, (source, digest) in files.items():
             verified_copy(source, model / PARTS[role], digest)
-        manifest = {"version": version, **PARTS, "sha256": {role: entry[1] for role, entry in files.items()}}
+        manifest = {"version": version, **PARTS, "image_edge": image_edge,
+                    "sha256": {role: entry[1] for role, entry in files.items()}}
         (model / "model.json").write_text(json.dumps(manifest), encoding="utf-8")
         new_pointer = staging / "active.json"
         new_pointer.write_text(json.dumps({"version": version}), encoding="utf-8")
@@ -87,4 +96,4 @@ def active_model(profile):
         with path.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != digest:
                 raise ValueError(f"Установленный файл {path.name} повреждён.")
-    return {"version": version, **{key: entry[0] for key, entry in files.items()}}
+    return {"version": version, "image_edge": model_image_edge(installed), **{key: entry[0] for key, entry in files.items()}}

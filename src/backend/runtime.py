@@ -36,6 +36,7 @@ def payload_manifest(root, installed=None):
     manifest = read_json(root / "model.json")
     if installed:
         manifest["version"] = installed["version"]
+        manifest["image_edge"] = installed["image_edge"]
     if not isinstance(manifest["version"], str) or not manifest["version"].strip():
         raise ValueError("Missing model version")
     for key in MANIFEST_FILES:
@@ -83,11 +84,13 @@ class AnalysisError(Exception):
 
 
 class Runtime:
-    def __init__(self, *, mock, payload, logs=None, timeout=90):
+    def __init__(self, *, mock, payload, logs=None, timeout=90, detailed_vision=False):
         self.mock = mock
         self.payload = payload
         self.logs = logs
         self.timeout = timeout
+        self.detailed_vision = detailed_vision
+        self.image_edge = 768
         self.model_version = MOCK_VERSION if mock else None
         self.status = "ready" if mock else "starting"
         self.error_code = None
@@ -108,6 +111,8 @@ class Runtime:
             LOGGER.warning("Model payload is unavailable at %s", self.payload)
             return
         self.model_version = manifest["version"]
+        edge = manifest.get("image_edge", 768)
+        self.image_edge = edge if type(edge) is int and edge in (384, 512, 768) else 768
         if not manifest.get("adapter", "src.vision.adapter:analyze"):
             self.status, self.error_code = "unavailable", "vision_adapter_unavailable"
             return
@@ -192,16 +197,22 @@ class Runtime:
                 return match["result"]
         return {"frame_status": "no_findings", "findings": []}
 
-    async def analyze(self, image: Path, zones, width, height, *, agents=None):
+    async def analyze(self, image: Path, zones, width, height, *, agents=None, recent_precipitation=False, zone_agents=None):
         if not image.is_file():
             raise AnalysisError("frame_unreadable")
         try:
             scopes = {"agents": agents} if agents is not None else {}
+            if recent_precipitation:
+                scopes["recent_precipitation"] = True
+            if zone_agents is not None:
+                scopes["zone_agents"] = zone_agents
             raw = (await asyncio.to_thread(self.mock_result, image) if self.mock
                    else await self._call_adapter(image, zones, **scopes))
             result = VisionResult.model_validate(raw)
-            if agents is not None:
-                findings = [item for item in result.findings if item.class_id in agents]
+            if agents is not None or zone_agents is not None:
+                findings = [item for item in result.findings
+                            if (agents is None or item.class_id in agents)
+                            and (zone_agents is None or item.class_id in zone_agents.get(item.zone_id, ()))]
                 status = result.frame_status
                 if status == "findings_present" and not findings:
                     status = "insufficient_view" if result.warnings else "no_findings"
@@ -217,13 +228,19 @@ class Runtime:
         except OSError:
             raise AnalysisError("frame_unreadable") from None
 
-    async def _call_adapter(self, image, zones, *, agents=None):
+    async def _call_adapter(self, image, zones, *, agents=None, recent_precipitation=False, zone_agents=None):
         env = os.environ.copy()
         env.pop("FOCUS_VISION_AGENTS", None)
+        env.pop("FOCUS_VISION_ZONE_AGENTS", None)
         env.update(FOCUS_LLAMA_URL=self.engine_url, FOCUS_LLAMA_TOKEN=self.engine_key,
-                   FOCUS_MODEL_VERSION=self.model_version)
+                   FOCUS_MODEL_VERSION=self.model_version,
+                   FOCUS_VISION_DETAILED="1" if self.detailed_vision else "0",
+                   FOCUS_VISION_EDGE=str(self.image_edge),
+                   FOCUS_VISION_RAIN="1" if recent_precipitation else "0")
         if agents is not None:
             env["FOCUS_VISION_AGENTS"] = ",".join(sorted(agents))
+        if zone_agents is not None:
+            env["FOCUS_VISION_ZONE_AGENTS"] = json.dumps(zone_agents)
         process = await asyncio.create_subprocess_exec(
             *child_command("--vision-worker", self.adapter, str(image)),
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

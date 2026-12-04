@@ -57,6 +57,7 @@ class CameraMonitor:
         self.decoder = decoder
         self.validate_image = validate_image
         self.sources = {}
+        self.scheduled = set()
         self.invalid_sources = set()
         self.due = {}
         self.failures = {}
@@ -67,6 +68,8 @@ class CameraMonitor:
 
     def load_sources(self, cameras):
         for camera in cameras:
+            if camera.scheduled_agents:
+                self.scheduled.add(camera.id)
             if camera.rtsp_url is None:
                 continue
             source = camera.rtsp_url.get_secret_value()
@@ -169,7 +172,8 @@ class CameraMonitor:
             received = utc_now()
             extension, width, height = self.validate_image(staged)
             frame_id = self.store.put_frame(staged, extension, "rtsp" + extension, camera_id, None,
-                                            width, height, received_at=received)
+                                            width, height, received_at=received,
+                                            manual_capture=bool(request and camera_id in self.scheduled))
             if request:
                 job_id = self.store.camera(camera_id)["last_job_id"]
                 self.results[request].update(status="done", frame_id=frame_id, job_id=job_id)

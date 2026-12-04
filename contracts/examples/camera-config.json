@@ -7,5 +7,11 @@
     "rtsp_url": "rtsp://127.0.0.1:8554/focus",
     "agents": ["open_manhole", "flooding", "road_damage"],
     "zones": {"road": [0, 0, 128, 88]}
+  },
+  {
+    "id": "kaliningrad-import",
+    "name": "Калининград · импорт с погодой",
+    "weather_location": {"latitude": 54.71, "longitude": 20.51},
+    "agents": ["open_manhole", "flooding", "overflowing_container", "road_damage", "fire_smoke"]
   }
 ]

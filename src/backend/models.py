@@ -52,9 +52,28 @@ class CameraView(Input):
     area: Annotated[str, Field(max_length=200)] | None = None
 
 
+class AgentSchedule(Input):
+    zones: Annotated[list[Zone], Field(min_length=1)]
+    interval_seconds: Annotated[int, Field(ge=1, le=604800)]
+    boosted_interval_seconds: Annotated[int, Field(ge=1, le=604800)] | None = None
+    light_hours: tuple[Annotated[int, Field(ge=0, le=23)], Annotated[int, Field(ge=0, le=23)]] | None = None
+
+
 class Camera(CameraView):
     zones: dict = Field(default_factory=dict)
     agents: Annotated[frozenset[ClassId], Field(min_length=1)] | None = None
+    weather_location: Geo | None = None
+    scheduled_agents: dict[ClassId, AgentSchedule] = Field(default_factory=dict)
+    utc_offset_hours: Annotated[int, Field(ge=-12, le=14)] = 0
+
+    @model_validator(mode="after")
+    def scheduled_zones_exist(self):
+        for agent, schedule in self.scheduled_agents.items():
+            if self.agents is not None and agent not in self.agents:
+                raise ValueError("a scheduled agent must be enabled")
+            if not set(schedule.zones) <= self.zones.keys():
+                raise ValueError("a scheduled agent must refer to configured zones")
+        return self
     interval_seconds: Interval = 30
     rtsp_url: SecretStr | None = None
 

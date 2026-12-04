@@ -29,6 +29,9 @@ from .models import (
 )
 from .runtime import AnalysisError, Runtime, profile_lock, read_json
 from .store import Store, StoreError, frame_view
+from .weather import WeatherHints, exif_capture_time
+from .scheduling import AgentScheduler
+from src.vision.adapter import AnalysisError as VisionAnalysisError
 
 LOGGER = logging.getLogger(__name__)
 FORMATS = {"PNG": ".png", "JPEG": ".jpg"}
@@ -79,7 +82,9 @@ def image_dimensions(path):
     return extension, width, height
 
 
-async def work_queue(store, runtime, camera_agents):
+async def work_queue(store, runtime, camera_agents, weather_points, scheduled_cameras):
+    weather = WeatherHints()
+    scheduler = AgentScheduler()
     while True:
         await asyncio.to_thread(runtime.poll)
         frame = store.claim(runtime.model_version) if runtime.status != "starting" else None
@@ -95,7 +100,28 @@ async def work_queue(store, runtime, camera_agents):
                 raise AnalysisError("frame_unreadable")
             agents = camera_agents.get(frame["camera_id"])
             scopes = {"agents": agents} if agents is not None else {}
-            result = await runtime.analyze(image_path, json.loads(frame["zones"] or "{}"), width, height, **scopes)
+            location = weather_points.get(frame["camera_id"])
+            captured = frame["captured_at"] or frame["received_at"]
+            if not runtime.mock and location and captured and (agents is None or "flooding" in agents):
+                if await asyncio.to_thread(weather.recent_precipitation, location, captured):
+                    scopes["recent_precipitation"] = True
+            zones = json.loads(frame["zones"] or "{}")
+            if frame["automatic"] and captured and (camera := scheduled_cameras.get(frame["camera_id"])):
+                try:
+                    boosted = bool(scopes.get("recent_precipitation")) and await asyncio.to_thread(
+                        weather.recent_precipitation, location, captured, 5,
+                    )
+                    chosen = await asyncio.to_thread(scheduler.choose, camera, image_path, captured,
+                                                     boosted)
+                except VisionAnalysisError as exc:
+                    raise AnalysisError(exc.code) from exc
+                if not chosen:
+                    store.fail(frame["job_id"], "analysis_not_due")
+                    continue
+                ordered = sorted(chosen, key=lambda zone: "fire_smoke" not in chosen[zone])
+                zones = {zone: zones[zone] for zone in ordered}
+                scopes["zone_agents"] = chosen
+            result = await runtime.analyze(image_path, zones, width, height, **scopes)
             store.finish(frame, result)
         except AnalysisError as exc:
             store.fail(frame["job_id"], exc.code)
@@ -110,11 +136,12 @@ async def work_queue(store, runtime, camera_agents):
 
 
 def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysis_timeout=90,
-               ffmpeg: Path | None = None):
+               ffmpeg: Path | None = None, detailed_vision=False):
     if not token:
         raise ValueError("Session token is required")
     store = Store(data_dir)
-    runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout)
+    runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout,
+                      detailed_vision=detailed_vision)
     decoder = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     monitor = CameraMonitor(store, RtspDecoder(ffmpeg or payload / "ffmpeg" / decoder), image_dimensions)
 
@@ -140,7 +167,11 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                     store.connection(camera_id, "unavailable", "camera_source_unconfigured")
             runtime.start()
             camera_agents = {camera.id: camera.agents for camera in cameras if camera.agents is not None}
-            tasks = [asyncio.create_task(worker) for worker in (work_queue(store, runtime, camera_agents), monitor.run())]
+            weather_points = {camera.id: camera.weather_location for camera in cameras if camera.weather_location}
+            tasks = [asyncio.create_task(worker) for worker in (
+                work_queue(store, runtime, camera_agents, weather_points,
+                           {camera.id: camera for camera in cameras if camera.scheduled_agents}), monitor.run(),
+            )]
             try:
                 yield
             finally:
@@ -243,7 +274,8 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                         raise StoreError("image_too_large")
                     target.write(chunk)
             extension, width, height = image_dimensions(staged)
-            timestamp = captured_at.astimezone(timezone.utc).isoformat(timespec="microseconds") if captured_at else None
+            captured = captured_at or exif_capture_time(staged)
+            timestamp = captured.astimezone(timezone.utc).isoformat(timespec="microseconds") if captured else None
             return {"id": store.put_frame(staged, extension, name, camera_id, timestamp, width, height)}
         finally:
             staged.unlink(missing_ok=True)
