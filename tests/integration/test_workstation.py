@@ -115,6 +115,62 @@ def test_direct_dispatch_sends_each_route_and_closes_with_control_frame(tmp_path
         assert len(list((profile / "test-inbox").glob("*.eml"))) == 3
 
 
+def test_mailbox_tracks_only_operator_exceptions_and_service_replies(tmp_path, payload, monkeypatch):
+    profile = tmp_path / "mail"
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
+    app = create_app(profile, payload, "integration-token", mock=True, direct_mail=True)
+
+    def analyze(api, name, camera="demo-1"):
+        frame_id = upload(api, payload, name, camera=camera)
+        return wait_job(api, submit(api, frame_id))["result"]
+
+    def wait_mail(api, predicate):
+        for _ in range(120):
+            rows = api.get(API + "/mail").json()
+            if match := next((row for row in rows if predicate(row)), None):
+                return match
+            time.sleep(0.05)
+        pytest.fail(f"Expected mail not found: {rows}")
+
+    with TestClient(app, headers=HEADERS) as api:
+        assert analyze(api, "16-blurred-container")["frame_status"] == "insufficient_view"
+        assert api.get(API + "/mail").json() == []
+        assert api.get(API + "/review-items").json() == []
+        assert api.get(API + "/cameras").json()[0]["image_quality"] == "waiting"
+
+        assert analyze(api, "09-alert-fire")["frame_status"] == "findings_present"
+        fire = wait_mail(api, lambda row: row["class_id"] == "fire_smoke" and row["sent_at"])
+        assert (fire["state"], fire["priority"], fire["service"], fire["issue"]) == ("Отправлено", "urgent", "ЕДДС", None)
+        emergency_done = api.post(API + f'/mail/{fire["id"]}/reply', json={
+            "action": "done", "text": "Экстренная служба завершила работы.", "reference": "TEST-FIRE",
+        }).raise_for_status().json()
+        assert emergency_done["completed_at"] and emergency_done["issue"] is None
+        assert api.get(API + "/cameras").json()[0]["image_quality"] == "available"
+
+        analyze(api, "05-container", "demo-unmapped")
+        no_route = wait_mail(api, lambda row: row["class_id"] == "overflowing_container")
+        assert no_route["issue"] == "Уточнить службу" and no_route["sent_at"] is None
+        route = f'/incidents/{no_route["incident_id"]}'
+        options = api.get(API + route + "/routes").json()
+        index = next(item["index"] for item in options if item["service"] == "«ЕСОО»")
+        assert api.post(API + route + "/route", json={"index": index}).is_success
+        row = wait_mail(api, lambda row: row["class_id"] == "overflowing_container" and row["sent_at"])
+        assert row["issue"] is None
+        initial = row["sent_at"]
+        mail = f'/mail/{row["id"]}'
+        accepted = {"action": "accepted", "text": "Заявка принята службой.", "reference": "TEST-42"}
+        for _ in range(2):
+            confirmed = api.post(API + mail + "/reply", json=accepted).raise_for_status().json()
+        assert len(confirmed["replies"]) == 1
+        assert confirmed["replies"][0]["reference"] == "TEST-42"
+        assert confirmed["sent_at"] == initial and confirmed["state"] == "Обработано"
+        assert "Отходы выступают" in confirmed["body"]
+        done = {"action": "done", "text": "Контейнер опустошён.", "reference": "TEST-42"}
+        assert api.post(API + mail + "/reply", json=done).is_success
+        closed = wait_mail(api, lambda row: row["id"] == confirmed["id"] and row["completed_at"])
+        assert closed["sent_at"] == initial and closed["after_frame_id"]
+
+
 def test_camera_routes_enabled_agents_and_keeps_unscoped_imports(tmp_path, payload):
     profile = tmp_path / "profile"
     profile.mkdir()
@@ -326,7 +382,7 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
         with server_thread(server, listener):
             address = f"http://127.0.0.1:{listener.getsockname()[1]}/api/v1"
             window = FocusWindow(RemoteApi(address, "integration-token", app), "", demo=False,
-                                 profile=tmp_path / "profile")
+                                 profile=tmp_path / "profile", mail_demo=True)
             window.demo_directory = payload / "demo"
             try:
                 window.show()
@@ -356,6 +412,14 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
                 window.apply_action.click()
                 wait_for(lambda: "Завершено" in window.detail_info.text())
                 assert "После работ" in [window.evidence.itemText(i) for i in range(window.evidence.count())]
+                window.tabs.setCurrentWidget(window.mailbox)
+                wait_for(lambda: window.mailbox.list.count() == 4)
+                window.mailbox.search.setText("ЕСОО")
+                wait_for(lambda: window.mailbox.list.count() == 1 and "Отходы выступают" in window.mailbox.body.toPlainText())
+                assert "С отправки " in window.mailbox.clock.text()
+                assert window.mailbox.photos.findText("Кадр после работ") >= 0
+                window.mailbox.folder.setCurrentIndex(window.mailbox.folder.findData("attention"))
+                assert window.mailbox.list.count() == 0
             finally:
                 window.close()
 

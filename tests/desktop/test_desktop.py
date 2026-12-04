@@ -78,7 +78,9 @@ class DesktopTests(unittest.TestCase):
     def test_queue_features_only_one_filter_and_keeps_release_navigation(self):
         window = FocusWindow(self.demo, "", demo=False)
         self.addCleanup(window.close)
-        filters = (window.filter_group, window.filter_class, window.filter_status, window.filter_camera)
+        filters = (window.filter_group, window.filter_class, window.filter_status, window.filter_camera,
+                   window.filter_priority)
+        self.assertEqual(window.filter_priority.currentData(), "")
         self.assertEqual([box for box in filters if box.property("featured")], [window.filter_group])
         for active in filters:
             active.engaged.emit()

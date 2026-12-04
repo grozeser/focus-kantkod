@@ -40,7 +40,7 @@ def main(*, map_runtime_check=False):
 
         nonlocal window
         window = FocusWindow(api, os.environ.get("FOCUS_YANDEX_MAPS_KEY", "").strip(), demo=False,
-                             profile=Path(profile) if profile else None)
+                             profile=Path(profile) if profile else None, mail_demo=bool(demo))
         if demo and Path(demo).is_dir():
             window.demo_directory = Path(demo)
         window.show()

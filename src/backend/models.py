@@ -7,7 +7,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, Str
 
 API_VERSION = "0.2.0"
 APP_VERSION = "0.3.3"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+EMERGENCY_CLASSES = frozenset({"fire_smoke", "hanging_wire", "possible_serious_injury"})
 Interval = Annotated[int, Field(ge=1, le=3600)]
 Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]
 Zone = Annotated[str, Field(min_length=1, max_length=100)]
@@ -95,6 +96,7 @@ class CameraState(CameraView):
     conditional_checks: bool = False
     weather_status: str | None = None
     active_checks: dict[str, str] = Field(default_factory=dict)
+    image_quality: Literal["waiting", "available"] | None = None
 
 
 class CameraPatch(Input):
@@ -215,16 +217,20 @@ class IncidentPatch(Input):
 
 
 class DispatchDelivery(BaseModel):
+    id: UUID
     service: str
     task: str
     sent_at: AwareDatetime | None
     deadline: AwareDatetime | None
     rule: str | None
     retrying: bool
+    processed_at: AwareDatetime | None
+    finished_at: AwareDatetime | None
+    delivery_error: bool
 
 
 class DispatchStatus(BaseModel):
-    phase: Literal["outgoing", "sent", "processed", "checking", "completed"]
+    phase: Literal["unrouted", "outgoing", "sent", "processed", "checking", "completed"]
     deliveries: list[DispatchDelivery]
     processed_at: AwareDatetime | None
     completed_at: AwareDatetime | None
@@ -233,6 +239,17 @@ class DispatchStatus(BaseModel):
 
 class DispatchAction(Input):
     action: Literal["dispatch_accept", "dispatch_check"]
+
+
+class MailReply(Input):
+    action: Literal["accepted", "done", "wrong_route", "message"]
+    text: Annotated[str, Field(min_length=1, max_length=4000)]
+    reference: Annotated[str, Field(max_length=120)] = ""
+
+
+class MailRoute(Input):
+    index: Annotated[int, Field(ge=0)]
+    replace_mail_id: UUID | None = None
 
 
 class IncidentSummary(BaseModel):

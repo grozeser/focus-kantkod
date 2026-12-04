@@ -26,9 +26,10 @@ from .capture import CameraMonitor, RtspDecoder
 from .check_plan import AnalysisPlanner
 from .dispatch import Dispatch
 from .models import (
-    API_VERSION, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, CaptureStatus, ClassId, DispatchAction, Frame,
+    API_VERSION, EMERGENCY_CLASSES, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, CaptureStatus, ClassId,
+    DispatchAction, Frame,
     FrameReceipt, Health, Incident, IncidentPatch, IncidentSummary, Job, JobReceipt, JobRequest,
-    Reason, ReviewItem, ReviewPatch, Status, VisionResult,
+    MailReply, MailRoute, Reason, ReviewItem, ReviewPatch, Status, VisionResult,
 )
 from .runtime import AnalysisError, Runtime, profile_lock, read_json
 from .store import Store, StoreError, frame_view
@@ -84,6 +85,12 @@ def image_dimensions(path):
 
 
 async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras):
+    def finish(frame, result, *, checked=()):
+        store.finish(frame, result, checked=checked)
+        if frame["camera_id"]:
+            notes = planner.latest.setdefault(frame["camera_id"], {})
+            notes["image_quality"] = ("waiting" if result.frame_status == "insufficient_view" else "available")
+
     while True:
         await asyncio.to_thread(runtime.poll)
         frame = store.claim(runtime.model_version, priority_cameras) if runtime.status != "starting" else None
@@ -101,7 +108,7 @@ async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras
             zones = json.loads(frame["zones"] or "{}")
             if runtime.mock and frame["filename"] == "18-empty-container.png" and store.is_control_job(frame["job_id"]):
                 result = await runtime.analyze(image_path, zones, width, height, agents={"overflowing_container"})
-                store.finish(frame, result, checked={"overflowing_container"})
+                finish(frame, result, checked={"overflowing_container"})
             elif camera is not None and camera.conditional_checks:
                 manual = not frame["automatic"] and not runtime.mock
                 if frame["automatic"] and monitor.was_requested(frame["id"]):
@@ -117,10 +124,10 @@ async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras
                             "frame_status": result.frame_status if result.findings else "insufficient_view",
                         })
                     # A clean result can close a case only when all visible zones checked its class.
-                    store.finish(frame, result, checked=set.intersection(*(set(scope) for scope in scopes.values())))
+                    finish(frame, result, checked=set.intersection(*(set(scope) for scope in scopes.values())))
                     planner.completed(camera.id, scopes, now)
                 else:
-                    store.finish(frame, VisionResult(
+                    finish(frame, VisionResult(
                         frame_status="insufficient_view" if quality_warnings else "skipped",
                         findings=[], warnings=quality_warnings,
                     ))
@@ -128,7 +135,7 @@ async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras
                 agents = camera.agents if camera is not None else None
                 scopes = {"agents": agents} if agents is not None else {}
                 result = await runtime.analyze(image_path, zones, width, height, **scopes)
-                store.finish(frame, result, checked=agents if agents is not None else DEFAULT_AGENTS)
+                finish(frame, result, checked=agents if agents is not None else DEFAULT_AGENTS)
         except AnalysisError as exc:
             store.fail(frame["job_id"], exc.code)
         except StoreError:
@@ -186,10 +193,9 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                     store.connection(camera_id, "unavailable", "camera_source_unconfigured")
             runtime.start()
             configured.update({camera.id: camera for camera in cameras})
-            urgent = {"fire_smoke", "hanging_wire", "possible_serious_injury"}
             priority_cameras = [
                 camera.id for camera in cameras if camera.conditional_checks and camera.agents
-                and urgent.intersection(camera.agents)
+                and EMERGENCY_CLASSES.intersection(camera.agents)
             ]
             workers = work_queue(store, runtime, configured, planner, monitor, priority_cameras), monitor.run()
             tasks = [asyncio.create_task(worker) for worker in workers]
@@ -343,6 +349,52 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                   responses={code: {"model": ApiError} for code in (404, 409, 422)})
     def change_incident(incident_id: UUID, request: IncidentPatch):
         return store.patch_incident(str(incident_id), request)
+
+    @router.get("/mail")
+    def mailbox():
+        return [dispatch.mail_view(row) for row in store.mailbox()] if dispatch else []
+
+    @router.get("/mail/{mail_id}")
+    def mail_detail(mail_id: UUID):
+        if dispatch is None:
+            raise StoreError("not_found")
+        row, replies = store.mail(str(mail_id))
+        report = dispatch.report(row, attach=False)
+        return {**dispatch.mail_view(row), "subject": str(report["Subject"]),
+                "body": report.get_content(), "replies": [dict(reply) for reply in replies]}
+
+    @router.post("/mail/{mail_id}/reply")
+    def mail_reply(mail_id: UUID, request: MailReply):
+        if dispatch is None:
+            raise StoreError("not_found")
+        store.record_reply(str(mail_id), request)
+        return mail_detail(mail_id)
+
+    @router.post("/mail/{mail_id}/retry")
+    def mail_retry(mail_id: UUID):
+        if dispatch is None:
+            raise StoreError("not_found")
+        store.retry_mail(str(mail_id))
+        return mail_detail(mail_id)
+
+    @router.get("/incidents/{incident_id}/routes")
+    def mail_routes(incident_id: UUID):
+        if dispatch is None:
+            raise StoreError("not_found")
+        options = dispatch.options(store.incident(str(incident_id)))
+        return [{"index": index, "service": route[0], "task": route[1]} for index, route in enumerate(options)]
+
+    @router.post("/incidents/{incident_id}/route")
+    def mail_route(incident_id: UUID, request: MailRoute):
+        if dispatch is None:
+            raise StoreError("not_found")
+        key = str(incident_id)
+        options = dispatch.options(store.incident(key))
+        if request.index >= len(options):
+            raise StoreError("invalid_request")
+        store.add_route(key, options[request.index],
+                        replace_mail_id=str(request.replace_mail_id) if request.replace_mail_id else None)
+        return store.incident(key)
 
     @router.post("/incidents/{incident_id}/dispatch", response_model=Incident,
                  responses={code: {"model": ApiError} for code in (404, 409, 422)})

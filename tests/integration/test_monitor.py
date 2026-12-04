@@ -154,7 +154,7 @@ def test_migrates_database_from_previous_preview(tmp_path):
         saved = state(api)
         assert saved["id"] == "old"
         assert saved["interval_seconds"] == 30
-        assert api.get(API + "/health").json()["schema_version"] == 2
+        assert api.get(API + "/health").json()["schema_version"] == 3
 
 
 @contextmanager

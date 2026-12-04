@@ -629,6 +629,196 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
           description: Unprocessable Content
+  /api/v1/mail:
+    get:
+      summary: Mailbox
+      operationId: mailbox_api_v1_mail_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
+  /api/v1/mail/{mail_id}:
+    get:
+      summary: Mail Detail
+      operationId: mail_detail_api_v1_mail__mail_id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: mail_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Mail Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/mail/{mail_id}/reply:
+    post:
+      summary: Mail Reply
+      operationId: mail_reply_api_v1_mail__mail_id__reply_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: mail_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Mail Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MailReply'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/mail/{mail_id}/retry:
+    post:
+      summary: Mail Retry
+      operationId: mail_retry_api_v1_mail__mail_id__retry_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: mail_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Mail Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/incidents/{incident_id}/routes:
+    get:
+      summary: Mail Routes
+      operationId: mail_routes_api_v1_incidents__incident_id__routes_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: incident_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Incident Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/incidents/{incident_id}/route:
+    post:
+      summary: Mail Route
+      operationId: mail_route_api_v1_incidents__incident_id__route_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: incident_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Incident Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MailRoute'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v1/incidents/{incident_id}/dispatch:
     post:
       summary: Dispatch Update
@@ -848,6 +1038,14 @@ components:
             type: string
           type: object
           title: Active Checks
+        image_quality:
+          anyOf:
+          - type: string
+            enum:
+            - waiting
+            - available
+          - type: 'null'
+          title: Image Quality
       additionalProperties: false
       type: object
       required:
@@ -945,6 +1143,10 @@ components:
       title: DispatchAction
     DispatchDelivery:
       properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
         service:
           type: string
           title: Service
@@ -971,20 +1173,40 @@ components:
         retrying:
           type: boolean
           title: Retrying
+        processed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Processed At
+        finished_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Finished At
+        delivery_error:
+          type: boolean
+          title: Delivery Error
       type: object
       required:
+      - id
       - service
       - task
       - sent_at
       - deadline
       - rule
       - retrying
+      - processed_at
+      - finished_at
+      - delivery_error
       title: DispatchDelivery
     DispatchStatus:
       properties:
         phase:
           type: string
           enum:
+          - unrouted
           - outgoing
           - sent
           - processed
@@ -1135,7 +1357,7 @@ components:
         schema_version:
           type: integer
           title: Schema Version
-          default: 2
+          default: 3
         model_version:
           anyOf:
           - type: string
@@ -1473,6 +1695,49 @@ components:
       required:
       - frame_id
       title: JobRequest
+    MailReply:
+      properties:
+        action:
+          type: string
+          enum:
+          - accepted
+          - done
+          - wrong_route
+          - message
+          title: Action
+        text:
+          type: string
+          maxLength: 4000
+          minLength: 1
+          title: Text
+        reference:
+          type: string
+          maxLength: 120
+          title: Reference
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - text
+      title: MailReply
+    MailRoute:
+      properties:
+        index:
+          type: integer
+          minimum: 0.0
+          title: Index
+        replace_mail_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Replace Mail Id
+      additionalProperties: false
+      type: object
+      required:
+      - index
+      title: MailRoute
     Observation:
       properties:
         id:

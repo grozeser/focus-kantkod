@@ -67,8 +67,10 @@ def make_demo(target: Path):
             image = image.filter(ImageFilter.GaussianBlur(radius=5))
         elif name == "17-night-container":
             image = Image.blend(image, Image.new("RGB", image.size, "#081118"), 0.63)
-        poor = name.endswith("visibility")
-        if poor:
+        dark = name.endswith("visibility")
+        blurred = name == "16-blurred-container"
+        poor = dark or blurred
+        if dark:
             image = Image.blend(image, Image.new("RGB", image.size, "#08090a"), 0.96)
         path = target / (name + ".png")
         image.save(path)
@@ -81,16 +83,21 @@ def make_demo(target: Path):
             "13-dark-lamp-row": "Учебный кадр: два соседних фонаря погасли, другие светятся.",
         }.get(name, "Синтетический пример для проверки API.")
         findings = [{"class_id": class_id, "bbox_xyxy": box, "state": "detected",
-                     "evidence": evidence}] if box else []
+                     "evidence": evidence}] if box and not poor else []
         fixtures.append({"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                          "result": {"frame_status": "insufficient_view" if poor else
                                     "findings_present" if findings else "no_findings", "findings": findings,
-                                    "warnings": [{"reason_code": "dark", "reason": "Дорога слишком тёмная.",
-                                                  "zone_id": "road"}] if poor else []}})
+                                    "warnings": [{"reason_code": "blurred" if blurred else "dark",
+                                                  "reason": "Кадр размыт." if blurred else "Дорога слишком тёмная.",
+                                                  "zone_id": "scene" if blurred else "road"}]
+                                    if poor else []}})
     (target / "expected.json").write_text(json.dumps(fixtures, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     cameras = [{"id": "demo-1", "name": "Демо · контрольная камера",
                 "location": {"latitude": 54.7104, "longitude": 20.4522},
                 "area": "Демо-участок, Калининград (условный адрес)"}]
+    cameras.append({"id": "demo-unmapped", "name": "Демо · неизвестный владелец",
+                    "location": {"latitude": 54.706, "longitude": 20.48},
+                    "area": "Учебная зона, Калининград (условный адрес)"})
     for key, label in (("calm", "Штиль"), ("storm", "Шторм и заморозки")):
         cameras.append({
             "id": f"demo-{key}", "name": f"Демо · {label}",

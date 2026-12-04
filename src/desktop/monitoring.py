@@ -10,12 +10,13 @@ from .report import fill_options
 
 
 class Monitoring(QWidget):
-    def __init__(self, api, preview, decode_image, on_incidents):
+    def __init__(self, api, preview, decode_image, on_incidents, *, automatic=False):
         super().__init__()
         self.api = api
         self.preview = preview
         self.decode_image = decode_image
         self.on_incidents = on_incidents
+        self.automatic = automatic
         self.cameras = {}
         self.reviews = {}
         self.frame_revision = 0
@@ -67,10 +68,15 @@ class Monitoring(QWidget):
         layout.addLayout(review_actions)
         self.camera_changed()
         self.review_changed()
+        if automatic:
+            for widget in (self.review, self.kind, self.process, self.create):
+                widget.hide()
+            self.problem.clear()
 
     def refresh(self):
         self.api.request("GET", "/cameras", self.set_cameras)
-        self.api.request("GET", "/review-items", self.set_reviews, params={"status": "open"})
+        if not self.automatic:
+            self.api.request("GET", "/review-items", self.set_reviews, params={"status": "open"})
 
     def set_cameras(self, data, error):
         if error or not isinstance(data, list):
@@ -100,6 +106,8 @@ class Monitoring(QWidget):
             self.status.setText("Некорректный RTSP-адрес. Проверьте настройки этой камеры.")
         if enabled and (captured := city_time(item.get("last_frame_at"))):
             self.status.setText(f"{self.status.text()} · последний кадр {captured:%d.%m %H:%M}")
+        if item.get("image_quality") == "waiting":
+            self.status.setText(self.status.text() + "\nОжидаем кадр с хорошей видимостью.")
         if item.get("conditional_checks"):
             weather = {
                 "fresh": "Почасовой прогноз обновлён", "stale": "Прогноз устарел",

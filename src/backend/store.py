@@ -6,7 +6,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .models import Camera, IncidentPatch, ReviewPatch, SCHEMA_VERSION, Status, VisionResult, VisionWarning, utc_now
+from .models import (
+    EMERGENCY_CLASSES, SCHEMA_VERSION, Camera, IncidentPatch, ReviewPatch, Status, VisionResult,
+    VisionWarning, utc_now,
+)
 
 
 SCHEMA = """
@@ -90,6 +93,27 @@ CREATE TABLE review_observation (
 );
 """
 
+MIGRATION_3 = """
+ALTER TABLE dispatch_ticket ADD COLUMN control_due TEXT;
+ALTER TABLE dispatch_ticket ADD COLUMN control_issue TEXT;
+ALTER TABLE dispatch_mail ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE dispatch_mail ADD COLUMN delivery_error INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE dispatch_mail ADD COLUMN processed_at TEXT;
+ALTER TABLE dispatch_mail ADD COLUMN finished_at TEXT;
+ALTER TABLE dispatch_mail ADD COLUMN replaced_at TEXT;
+ALTER TABLE dispatch_mail ADD COLUMN reply_minutes INTEGER;
+ALTER TABLE dispatch_mail ADD COLUMN reminder_at TEXT;
+ALTER TABLE dispatch_mail ADD COLUMN reminder_error INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE dispatch_reply (
+    id INTEGER PRIMARY KEY,
+    mail_id TEXT NOT NULL REFERENCES dispatch_mail(id),
+    received_at TEXT NOT NULL, action TEXT NOT NULL, text TEXT NOT NULL, reference TEXT NOT NULL
+);
+CREATE INDEX dispatch_replies ON dispatch_reply(mail_id, id);
+UPDATE dispatch_mail SET processed_at=(SELECT processed_at FROM dispatch_ticket WHERE incident_id=dispatch_mail.incident_id),
+       finished_at=(SELECT completed_at FROM dispatch_ticket WHERE incident_id=dispatch_mail.incident_id);
+"""
+
 TRANSITIONS = {
     "confirm": ({Status.review}, Status.confirmed),
     "reject": ({Status.review, Status.confirmed}, Status.rejected),
@@ -162,10 +186,10 @@ class Store:
         self.frames.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.database)) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, SCHEMA_VERSION):
+            if version not in (0, 1, 2, SCHEMA_VERSION):
                 raise RuntimeError(f"Unsupported schema version {version}")
             db.execute("PRAGMA journal_mode = WAL")
-            migration = MIGRATION_2 if version < 2 else ""
+            migration = (MIGRATION_2 if version < 2 else "") + (MIGRATION_3 if version < 3 else "")
             db.executescript(
                 f"BEGIN IMMEDIATE;\n{SCHEMA}\n{migration}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
             )
@@ -311,7 +335,13 @@ class Store:
             if result.frame_status == "insufficient_view" and not warnings:
                 warnings.append(VisionWarning(reason_code="insufficient_view", reason="Недостаточно видно."))
             for finding in result.findings:
-                if finding.state == "detected":
+                unreliable = result.frame_status == "insufficient_view" or any(
+                    warning.reason_code != "uncertain_object" and (
+                        warning.bbox_xyxy is None and (warning.zone_id is None or warning.zone_id == finding.zone_id)
+                        or warning.bbox_xyxy is not None and iou(finding.bbox_xyxy, warning.bbox_xyxy) > 0
+                    ) for warning in warnings
+                )
+                if finding.state == "detected" and not (self.dispatch_route and unreliable):
                     self._record_finding(db, frame, finding)
                 elif not any(w.reason_code == "uncertain_object" and w.zone_id == finding.zone_id for w in warnings):
                     warnings.append(VisionWarning(
@@ -319,7 +349,7 @@ class Store:
                         zone_id=finding.zone_id, bbox_xyxy=finding.bbox_xyxy,
                     ))
             seen = set()
-            for warning in warnings:
+            for warning in warnings if self.dispatch_route is None else []:
                 key = warning.reason_code, warning.zone_id
                 if key not in seen:
                     self._review_warning(db, frame, warning)
@@ -480,16 +510,17 @@ class Store:
             db.execute("INSERT INTO incident_finding VALUES (?, ?)", (incident_id, finding_id))
         self._event(db, incident_id, "split_in" if related else "created", "", None, related)
         if self.dispatch_route and not related:
-            routes = self.dispatch_route(camera_id, class_id)
-            if routes:
-                self._select_evidence(db, incident_id)
-                db.execute("INSERT INTO dispatch_ticket(incident_id) VALUES (?)", (incident_id,))
-                db.executemany(
-                    """INSERT INTO dispatch_mail(id, incident_id, service, task, minutes, recipient, place, rule)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    [(str(uuid4()), incident_id, *route) for route in routes],
-                )
+            self._select_evidence(db, incident_id)
+            db.execute("INSERT INTO dispatch_ticket(incident_id) VALUES (?)", (incident_id,))
+            for route in self.dispatch_route(camera_id, class_id):
+                self._insert_delivery(db, incident_id, route)
         return incident_id
+
+    @staticmethod
+    def _insert_delivery(db, incident_id, route):
+        db.execute("""INSERT INTO dispatch_mail(id, incident_id, service, task, minutes, recipient, place, rule,
+                                                reply_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (str(uuid4()), incident_id, *route))
 
     def _summaries(self, db, where, values):
         rows = db.execute(
@@ -509,17 +540,21 @@ class Store:
     @staticmethod
     def _dispatch_view(db, ticket):
         deliveries = []
-        for row in db.execute("""SELECT service, task, minutes, rule, sent_at, retry_at
-                                 FROM dispatch_mail WHERE incident_id=? ORDER BY rowid""",
+        for row in db.execute("""SELECT * FROM dispatch_mail WHERE incident_id=? AND replaced_at IS NULL
+                                 ORDER BY rowid""",
                               (ticket["incident_id"],)):
             sent_at = row["sent_at"]
             deadline = (datetime.fromisoformat(sent_at) + timedelta(minutes=row["minutes"])).isoformat() \
                 if sent_at and row["minutes"] is not None else None
-            deliveries.append({"service": row["service"], "task": row["task"], "sent_at": sent_at,
-                               "deadline": deadline, "rule": row["rule"], "retrying": bool(row["retry_at"])})
-        if ticket["completed_at"]:
+            deliveries.append({"id": row["id"], "service": row["service"], "task": row["task"], "sent_at": sent_at,
+                               "deadline": deadline, "rule": row["rule"], "retrying": bool(row["retry_at"]),
+                               "processed_at": row["processed_at"], "finished_at": row["finished_at"],
+                               "delivery_error": bool(row["delivery_error"])})
+        if not deliveries:
+            phase = "unrouted"
+        elif ticket["completed_at"]:
             phase = "completed"
-        elif ticket["control_capture"] or ticket["control_job"]:
+        elif ticket["control_capture"] or ticket["control_job"] or ticket["control_due"]:
             phase = "checking"
         elif ticket["processed_at"]:
             phase = "processed"
@@ -530,25 +565,145 @@ class Store:
 
     def due_deliveries(self):
         with self.connect() as db:
-            return db.execute(
-                """SELECT m.*, i.class_id, i.location, i.camera_id, c.name AS camera_name, c.area,
-                          f.evidence, f.bbox, f.observed_at, frame.storage_name
-                   FROM dispatch_mail m JOIN incident i ON i.id=m.incident_id
-                   JOIN finding f ON f.id=i.evidence_finding_id JOIN frame ON frame.id=f.frame_id
-                   LEFT JOIN camera c ON c.id=i.camera_id WHERE m.sent_at IS NULL
-                   AND (m.retry_at IS NULL OR m.retry_at<=?) ORDER BY m.rowid LIMIT 8""", (utc_now(),),
-            ).fetchall()
+            return self._mail_rows(db, """m.sent_at IS NULL AND m.replaced_at IS NULL AND m.delivery_error=0
+                                          AND (m.retry_at IS NULL OR m.retry_at<=?)""", (utc_now(),), limit=8)
 
-    def delivery_retry(self, delivery_id):
+    @staticmethod
+    def _mail_rows(db, where, args=(), *, limit=1000):
+        return db.execute(
+            f"""SELECT m.*, t.incident_id AS ticket_id, t.completed_at, t.control_issue, t.note,
+                       i.class_id, i.location, i.camera_id, c.name AS camera_name, c.area,
+                       f.evidence, f.bbox, f.observed_at, frame.storage_name, frame.id AS photo_id,
+                       (SELECT a.frame_id FROM incident_attachment a WHERE a.incident_id=i.id
+                        AND a.kind='after' ORDER BY a.id DESC LIMIT 1) AS after_frame_id,
+                       (SELECT r.received_at FROM dispatch_reply r WHERE r.mail_id=m.id ORDER BY r.id DESC LIMIT 1) AS last_reply,
+                       (SELECT r.action FROM dispatch_reply r WHERE r.mail_id=m.id ORDER BY r.id DESC LIMIT 1) AS last_action
+                FROM dispatch_ticket t JOIN incident i ON i.id=t.incident_id
+                LEFT JOIN dispatch_mail m ON m.incident_id=t.incident_id
+                JOIN finding f ON f.id=i.evidence_finding_id JOIN frame ON frame.id=f.frame_id
+                LEFT JOIN camera c ON c.id=i.camera_id
+                WHERE {where} ORDER BY f.observed_at DESC, m.rowid DESC LIMIT ?""", (*args, limit),
+        ).fetchall()
+
+    def mailbox(self):
+        with self.connect() as db:
+            return self._mail_rows(db, "1")
+
+    def mail(self, mail_id):
+        with self.connect() as db:
+            rows = self._mail_rows(db, "m.id=?", (mail_id,), limit=1)
+            row = require(rows[0] if rows else None)
+            replies = db.execute("SELECT * FROM dispatch_reply WHERE mail_id=? ORDER BY id", (mail_id,))
+            return row, list(replies)
+
+    def reminders_due(self):
+        with self.connect() as db:
+            return self._mail_rows(db, """m.replaced_at IS NULL AND t.completed_at IS NULL AND m.processed_at IS NULL
+                                          AND m.sent_at IS NOT NULL AND m.reminder_at IS NULL
+                                          AND m.reply_minutes IS NOT NULL
+                                          AND (julianday(?) - julianday(m.sent_at))*1440 >= m.reply_minutes""",
+                                   (utc_now(),), limit=8)
+
+    def reminder_result(self, mail_id, *, failed=False):
         with self.connect(write=True) as db:
+            row = require(db.execute("SELECT * FROM dispatch_mail WHERE id=?", (mail_id,)).fetchone())
+            previous = self._summary(db, row["incident_id"])
+            db.execute("UPDATE dispatch_mail SET reminder_at=?, reminder_error=? WHERE id=?",
+                       (utc_now(), failed, mail_id))
+            self._event(db, row["incident_id"], "dispatch_reminder", row["service"], previous)
+
+    def retry_mail(self, mail_id):
+        with self.connect(write=True) as db:
+            changed = db.execute("""UPDATE dispatch_mail SET delivery_error=0, attempts=0, retry_at=NULL
+                                    WHERE id=? AND delivery_error=1 AND sent_at IS NULL AND replaced_at IS NULL""",
+                                 (mail_id,)).rowcount
+            if not changed:
+                raise StoreError("invalid_transition")
+
+    def add_route(self, incident_id, route, *, replace_mail_id=None):
+        with self.connect(write=True) as db:
+            previous = self._summary(db, incident_id)
+            if (previous.get("dispatch") or {}).get("phase") not in ("unrouted", "outgoing", "sent", "processed"):
+                raise StoreError("invalid_transition")
+            if replace_mail_id is None and previous["dispatch"]["phase"] != "unrouted":
+                raise StoreError("invalid_transition")
+            if replace_mail_id:
+                replaced = db.execute("""UPDATE dispatch_mail SET replaced_at=? WHERE id=? AND incident_id=?
+                                         AND replaced_at IS NULL AND (delivery_error=1 OR
+                                         (SELECT r.action FROM dispatch_reply r WHERE r.mail_id=dispatch_mail.id
+                                          ORDER BY r.id DESC LIMIT 1)='wrong_route')""",
+                                      (utc_now(), replace_mail_id, incident_id)).rowcount
+                if not replaced:
+                    raise StoreError("invalid_transition")
+            active = db.execute("""SELECT 1 FROM dispatch_mail WHERE incident_id=? AND replaced_at IS NULL
+                                  AND service=? AND recipient=? AND NOT (delivery_error=1)""",
+                                (incident_id, route[0], route[3])).fetchone()
+            if active:
+                raise StoreError("invalid_transition")
+            self._insert_delivery(db, incident_id, route)
+            db.execute("UPDATE dispatch_ticket SET processed_at=NULL WHERE incident_id=?", (incident_id,))
+            self._event(db, incident_id, "dispatch_route", route[0], previous)
+
+    def record_reply(self, mail_id, reply):
+        with self.connect(write=True) as db:
+            row = require(db.execute("""SELECT m.*, t.completed_at FROM dispatch_mail m JOIN dispatch_ticket t
+                                       ON t.incident_id=m.incident_id WHERE m.id=?""", (mail_id,)).fetchone())
+            if not row["sent_at"] or row["replaced_at"] or row["completed_at"]:
+                raise StoreError("invalid_transition")
+            if db.execute("""SELECT 1 FROM dispatch_reply WHERE mail_id=? AND action=? AND text=? AND reference=?""",
+                          (mail_id, reply.action, reply.text, reply.reference)).fetchone():
+                return
+            incident_id = row["incident_id"]
+            previous, now = self._summary(db, incident_id), utc_now()
+            db.execute("INSERT INTO dispatch_reply VALUES (NULL, ?, ?, ?, ?, ?)",
+                       (mail_id, now, reply.action, reply.text, reply.reference))
+            if reply.action in ("accepted", "done"):
+                db.execute("UPDATE dispatch_mail SET processed_at=coalesce(processed_at, ?) WHERE id=?", (now, mail_id))
+            if reply.action == "done":
+                db.execute("UPDATE dispatch_mail SET finished_at=coalesce(finished_at, ?) WHERE id=?", (now, mail_id))
+            if reply.action == "wrong_route":
+                db.execute("UPDATE dispatch_mail SET processed_at=NULL, finished_at=NULL WHERE id=?", (mail_id,))
+                db.execute("""UPDATE dispatch_ticket SET processed_at=NULL, control_due=NULL, control_capture=NULL,
+                              control_job=NULL WHERE incident_id=?""", (incident_id,))
+            if not db.execute("""SELECT 1 FROM dispatch_mail WHERE incident_id=? AND replaced_at IS NULL
+                                 AND processed_at IS NULL""", (incident_id,)).fetchone():
+                db.execute("UPDATE dispatch_ticket SET processed_at=coalesce(processed_at, ?) WHERE incident_id=?",
+                           (now, incident_id))
+                db.execute("UPDATE incident SET status='assigned' WHERE id=?", (incident_id,))
+            if reply.action == "done" and not db.execute(
+                "SELECT 1 FROM dispatch_mail WHERE incident_id=? AND replaced_at IS NULL AND finished_at IS NULL",
+                (incident_id,),
+            ).fetchone():
+                if previous["class_id"] in EMERGENCY_CLASSES:
+                    db.execute("""UPDATE dispatch_ticket SET completed_at=?, note=? WHERE incident_id=?""",
+                               (now, "Завершение подтверждено экстренной службой.", incident_id))
+                    db.execute("UPDATE incident SET status='closed' WHERE id=?", (incident_id,))
+                else:
+                    db.execute("""UPDATE dispatch_ticket SET control_due=?, control_issue=NULL, note=NULL
+                                  WHERE incident_id=? AND control_job IS NULL AND control_capture IS NULL""", (now, incident_id))
+            self._event(db, incident_id, "dispatch_reply", row["service"], previous)
+
+    def set_control_request(self, incident_id, *, job_id=None, capture_id=None):
+        with self.connect(write=True) as db:
+            db.execute("""UPDATE dispatch_ticket SET control_due=NULL, control_job=?, control_capture=?, note=NULL
+                          WHERE incident_id=?""", (job_id, capture_id, incident_id))
+
+    def delivery_retry(self, delivery_id, *, permanent=False):
+        with self.connect(write=True) as db:
+            row = require(db.execute("SELECT * FROM dispatch_mail WHERE id=?", (delivery_id,)).fetchone())
+            stopped = permanent or row["attempts"] >= 2
             retry_at = (datetime.now(timezone.utc) + timedelta(seconds=15)).isoformat(timespec="microseconds")
-            db.execute("UPDATE dispatch_mail SET retry_at=? WHERE id=?", (retry_at, delivery_id))
+            db.execute("""UPDATE dispatch_mail SET attempts=attempts+1, retry_at=?, delivery_error=? WHERE id=?""",
+                       (None if stopped else retry_at, stopped, delivery_id))
+            if stopped:
+                self._event(db, row["incident_id"], "dispatch_failed", row["service"], self._summary(db, row["incident_id"]))
 
     def delivery_sent(self, delivery_id):
         with self.connect(write=True) as db:
             row = require(db.execute("SELECT * FROM dispatch_mail WHERE id=?", (delivery_id,)).fetchone())
             previous = self._summary(db, row["incident_id"])
-            db.execute("UPDATE dispatch_mail SET sent_at=?, retry_at=NULL WHERE id=?", (utc_now(), delivery_id))
+            db.execute("UPDATE dispatch_mail SET sent_at=?, retry_at=NULL, delivery_error=0 WHERE id=?",
+                       (utc_now(), delivery_id))
             self._event(db, row["incident_id"], "dispatch_sent", row["service"], previous)
 
     def dispatch_action(self, incident_id, action, *, job_id=None, capture_id=None):
@@ -556,10 +711,14 @@ class Store:
             previous = self._summary(db, incident_id)
             phase = (previous.get("dispatch") or {}).get("phase")
             if action == "dispatch_accept" and phase == "sent":
-                db.execute("UPDATE dispatch_ticket SET processed_at=? WHERE incident_id=?", (utc_now(), incident_id))
+                now = utc_now()
+                db.execute("UPDATE dispatch_ticket SET processed_at=? WHERE incident_id=?", (now, incident_id))
+                db.execute("""UPDATE dispatch_mail SET processed_at=coalesce(processed_at, ?)
+                              WHERE incident_id=? AND replaced_at IS NULL""", (now, incident_id))
                 db.execute("UPDATE incident SET status='assigned' WHERE id=?", (incident_id,))
             elif action == "dispatch_check" and phase == "processed" and (job_id or capture_id):
-                db.execute("""UPDATE dispatch_ticket SET control_job=?, control_capture=?, note=NULL
+                db.execute("""UPDATE dispatch_ticket SET control_job=?, control_capture=?, control_due=NULL,
+                              control_issue=NULL, note=NULL
                               WHERE incident_id=?""", (job_id, capture_id, incident_id))
             else:
                 raise StoreError("invalid_transition")
@@ -568,14 +727,15 @@ class Store:
 
     def control_tickets(self):
         with self.connect() as db:
-            return db.execute("""SELECT t.*, i.class_id FROM dispatch_ticket t JOIN incident i ON i.id=t.incident_id
-                                 WHERE t.control_job IS NOT NULL OR t.control_capture IS NOT NULL""").fetchall()
+            return db.execute("""SELECT t.*, i.class_id, i.camera_id FROM dispatch_ticket t
+                                 JOIN incident i ON i.id=t.incident_id WHERE t.control_job IS NOT NULL
+                                 OR t.control_capture IS NOT NULL OR t.control_due<=?""", (utc_now(),)).fetchall()
 
     def is_control_job(self, job_id):
         with self.connect() as db:
             return db.execute("SELECT 1 FROM dispatch_ticket WHERE control_job=?", (job_id,)).fetchone() is not None
 
-    def finish_control(self, ticket, frame_id, note):
+    def finish_control(self, ticket, frame_id, note, *, wait=False):
         incident_id = ticket["incident_id"]
         with self.connect(write=True) as db:
             previous = self._summary(db, incident_id)
@@ -583,9 +743,12 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO incident_attachment VALUES (NULL, ?, ?, 'after')",
                            (incident_id, frame_id))
                 db.execute("UPDATE incident SET status='closed' WHERE id=?", (incident_id,))
-            db.execute("""UPDATE dispatch_ticket SET control_job=NULL, control_capture=NULL, completed_at=?, note=?
-                          WHERE incident_id=?""", (utc_now() if frame_id else None, note, incident_id))
-            self._event(db, incident_id, "dispatch_complete" if frame_id else "dispatch_recheck", note, previous)
+            due = (datetime.now(timezone.utc) + timedelta(seconds=20)).isoformat(timespec="microseconds") if wait else None
+            db.execute("""UPDATE dispatch_ticket SET control_job=NULL, control_capture=NULL, completed_at=?, note=?,
+                          control_due=?, control_issue=? WHERE incident_id=?""",
+                       (utc_now() if frame_id else None, note, due, None if wait or frame_id else note, incident_id))
+            if not wait or previous["dispatch"]["note"] != note:
+                self._event(db, incident_id, "dispatch_complete" if frame_id else "dispatch_recheck", note, previous)
 
     def list_incidents(self, class_id, status, camera_id):
         filters = {"class_id": class_id, "status": status, "camera_id": camera_id}

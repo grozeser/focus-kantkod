@@ -4,8 +4,8 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
 
-from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QBoxLayout, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -17,8 +17,9 @@ from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 from .domain import (
     ACTIONS, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLASSES, CLOSED, DISPATCH_STATES,
-    PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, priority,
+    PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, priority,
 )
+from .mailbox import Mailbox
 from .report import HotspotReport, fill_options
 from .monitoring import Monitoring
 from .settings import SettingsPanel
@@ -154,10 +155,11 @@ class FramePreview(QGraphicsView):
 
 
 class FocusWindow(QMainWindow):
-    def __init__(self, api, maps_key, demo, *, profile=None):
+    def __init__(self, api, maps_key, demo, *, profile=None, mail_demo=False):
         super().__init__()
         self.api = api
         self.demo = demo
+        self.mail_demo = mail_demo
         self.demo_directory = None
         self.test_inbox = profile / "test-inbox" if profile else None
         self.incidents = {}
@@ -190,6 +192,7 @@ class FocusWindow(QMainWindow):
         self.health_timer.start(18000)
         self.queue_timer = QTimer(self)
         self.queue_timer.timeout.connect(self.refresh_incidents)
+        self.queue_timer.timeout.connect(self.refresh_mail)
         if not self.demo:
             self.queue_timer.timeout.connect(self.refresh_monitor)
         self.queue_timer.start(self.settings_panel.refresh.value() * 1000)
@@ -235,6 +238,9 @@ class FocusWindow(QMainWindow):
         self.tabs.tabBar().hide()
         self.tabs.addTab(self.build_queue(), "Инциденты")
         self.tabs.addTab(self.build_import(), "Кадры")
+        self.mailbox = Mailbox(self.api, FramePreview(), self.decode_image, self.select_on_map, self.test_inbox,
+                               demo=self.mail_demo)
+        self.tabs.addTab(self.mailbox, "Почта")
         self.map_panel = YandexMap(maps_key, self)
         self.tabs.addTab(self.map_panel, "Карта")
         self.report = HotspotReport()
@@ -242,11 +248,12 @@ class FocusWindow(QMainWindow):
         self.crossing_report = HotspotReport(crossings=True)
         self.tabs.addTab(self.crossing_report, "Переходы за месяц")
         if not self.demo:
-            self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents)
+            self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents,
+                                      automatic=True)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
         self.settings_panel = SettingsPanel(profile)
         self.tabs.addTab(self.settings_panel, "Настройки")
-        for panel in (self.map_panel, self.report, self.crossing_report, self.settings_panel):
+        for panel in (self.mailbox, self.map_panel, self.report, self.crossing_report, self.settings_panel):
             panel.setObjectName("workspace")
         if not self.demo:
             self.monitor.setObjectName("workspace")
@@ -277,6 +284,7 @@ class FocusWindow(QMainWindow):
         sections = {
             "Инциденты": ("Инциденты", "list-checks"),
             "Кадры": ("Кадры", "images"),
+            "Почта": ("Почта", "mail"),
             "Карта": ("Карта", "map"),
             "Проблемные места": ("Проблемные\nместа", "map-pin"),
             "Переходы за месяц": ("Переходы\nза месяц", "crossings"),
@@ -339,13 +347,14 @@ class FocusWindow(QMainWindow):
         right_layout.setSpacing(5)
         left_layout.addWidget(text_label("Очередь инцидентов", "queueHeading"))
         self.filter_group, self.filter_class = QueueFilter(), QueueFilter()
-        self.filter_status, self.filter_camera = QueueFilter(), QueueFilter()
+        self.filter_status, self.filter_camera, self.filter_priority = QueueFilter(), QueueFilter(), QueueFilter()
         self.featured_filter = None
         for box, label, values in [
             (self.filter_group, "Все категории", CATEGORIES),
             (self.filter_class, "Все типы", CLASSES),
             (self.filter_status, "Все статусы", {**STATUSES, **DISPATCH_STATES}),
             (self.filter_camera, "Все камеры", {}),
+            (self.filter_priority, "Любая срочность", PRIORITIES),
         ]:
             box.setObjectName("queueFilter")
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -371,10 +380,6 @@ class FocusWindow(QMainWindow):
         reload_button.setIcon(icon("refresh-cw", DARK))
         reload_button.clicked.connect(self.refresh_data)
         left_layout.addWidget(reload_button)
-        if self.test_inbox and self.test_inbox.is_dir():
-            inbox_button = QPushButton("Открыть тестовую почту")
-            inbox_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.test_inbox))))
-            left_layout.addWidget(inbox_button)
         if self.demo:
             scenario = QPushButton("Демосценарий · срочный сигнал")
             scenario.clicked.connect(self.play_scenario)
@@ -554,6 +559,10 @@ class FocusWindow(QMainWindow):
         self.loading_incidents = True
         self.api.request("GET", "/incidents", self.set_incidents)
 
+    def refresh_mail(self):
+        if self.tabs.currentWidget() is self.mailbox:
+            self.mailbox.refresh()
+
     def set_incidents(self, result, error):
         self.loading_incidents = False
         if self.reload_incidents:
@@ -580,7 +589,7 @@ class FocusWindow(QMainWindow):
         self.crossing_report.set_records(records, cameras)
 
     def open_in_progress(self):
-        for box in (self.filter_group, self.filter_class, self.filter_camera):
+        for box in (self.filter_group, self.filter_class, self.filter_camera, self.filter_priority):
             box.setCurrentIndex(0)
         self.filter_status.setCurrentIndex(self.filter_status.findData("assigned"))
 
@@ -625,6 +634,7 @@ class FocusWindow(QMainWindow):
         selection = self.current_id
         group = self.filter_group.currentData()
         status_filter = self.filter_status.currentData()
+        priority_filter = self.filter_priority.currentData()
         by_date = sorted(self.incidents.items(), key=lambda row: str(row[1].get("last_seen_at", "")), reverse=True)
         ordered = sorted(by_date, key=lambda row: (
             row[1].get("status") in CLOSED, PRIORITY_ORDER[priority(row[1])[0]],
@@ -636,6 +646,8 @@ class FocusWindow(QMainWindow):
             if any(value and str(incident.get(field)) != value for field, value in filters.items()):
                 continue
             level, _ = priority(incident)
+            if priority_filter and level != priority_filter:
+                continue
             phase = (incident.get("dispatch") or {}).get("phase")
             if status_filter and status_filter not in (phase, incident.get("status")):
                 continue
@@ -1124,9 +1136,10 @@ class FocusWindow(QMainWindow):
         QTimer.singleShot(0, self.process_next)
 
     def open_tab(self, index):
-        if index == 2 and not self.map_opened:
+        if self.tabs.widget(index) is self.map_panel and not self.map_opened:
             self.map_opened = True
             self.map_panel.open_map()
+        self.refresh_mail()
         if not self.demo:
             self.refresh_monitor()
 
@@ -1149,7 +1162,7 @@ class FocusWindow(QMainWindow):
 
     def select_on_map(self, incident_id):
         self.tabs.setCurrentIndex(0)
-        for widget in (self.filter_group, self.filter_class, self.filter_status, self.filter_camera):
+        for widget in (self.filter_group, self.filter_class, self.filter_status, self.filter_camera, self.filter_priority):
             widget.blockSignals(True)
             widget.setCurrentIndex(0)
             widget.blockSignals(False)

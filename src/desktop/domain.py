@@ -87,7 +87,8 @@ STATUSES = {
     "rejected": "Отклонён",
 }
 DISPATCH_STATES = {
-    "outgoing": "В очереди отправки", "sent": "Отправлено", "processed": "Обработано",
+    "unrouted": "Маршрут не определён", "outgoing": "В очереди отправки",
+    "sent": "Отправлено", "processed": "Обработано",
     "checking": "На проверке устранения", "completed": "Завершено",
 }
 
@@ -105,6 +106,10 @@ ACTIONS = {
     "dispatch_check": "Запрошен кадр после работ",
     "dispatch_complete": "Завершено",
     "dispatch_recheck": "Нужна повторная проверка",
+    "dispatch_failed": "Ошибка доставки",
+    "dispatch_reminder": "Напоминание",
+    "dispatch_route": "Уточнена служба",
+    "dispatch_reply": "Ответ службы",
 }
 
 TRANSITIONS = {
