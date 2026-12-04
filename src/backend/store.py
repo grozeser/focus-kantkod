@@ -1,6 +1,7 @@
 import json
 import shutil
 import sqlite3
+from collections import defaultdict
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -527,18 +528,28 @@ class Store:
                 WHERE {where} GROUP BY i.id ORDER BY last_seen DESC, i.id""", values)
         items = [{**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
                  for row in rows]
-        for item in items:
-            ticket = db.execute("SELECT * FROM dispatch_ticket WHERE incident_id=?", (item["id"],)).fetchone()
-            if ticket is not None:
-                item["dispatch"] = self._dispatch_view(db, ticket)
+        if not items:
+            return items
+        tickets = {row["incident_id"]: row for row in db.execute(
+            f"SELECT t.* FROM dispatch_ticket t JOIN incident i ON i.id=t.incident_id WHERE {where}", values,
+        )}
+        if tickets:
+            # Fetch send state once per list refresh, even when hundreds of tickets are visible.
+            deliveries = defaultdict(list)
+            for mail in db.execute(
+                f"""SELECT m.* FROM dispatch_mail m JOIN incident i ON i.id=m.incident_id
+                    WHERE ({where}) AND m.replaced_at IS NULL ORDER BY m.rowid""", values,
+            ):
+                deliveries[mail["incident_id"]].append(mail)
+            for item in items:
+                if ticket := tickets.get(item["id"]):
+                    item["dispatch"] = self._dispatch_view(ticket, deliveries[item["id"]])
         return items
 
     @staticmethod
-    def _dispatch_view(db, ticket):
+    def _dispatch_view(ticket, mails):
         deliveries = []
-        for row in db.execute("""SELECT * FROM dispatch_mail WHERE incident_id=? AND replaced_at IS NULL
-                                 ORDER BY rowid""",
-                              (ticket["incident_id"],)):
+        for row in mails:
             sent_at = row["sent_at"]
             deadline = (datetime.fromisoformat(sent_at) + timedelta(minutes=row["minutes"])).isoformat() \
                 if sent_at and row["minutes"] is not None else None

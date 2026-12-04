@@ -1,5 +1,6 @@
 {
   "version": "qwen3-vl-2b-team-build",
+  "image_edge": 768,
   "engine": "llama/llama-server.exe",
   "model": "weights/model.gguf",
   "projector": "weights/mmproj.gguf",

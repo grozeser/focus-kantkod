@@ -27,8 +27,8 @@ from .capture import CameraMonitor, RtspDecoder
 from .check_plan import AnalysisPlanner
 from .dispatch import Dispatch
 from .models import (
-    API_VERSION, EMERGENCY_CLASSES, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, CaptureStatus, ClassId,
-    DispatchAction, Frame,
+    API_VERSION, EMERGENCY_CLASSES, ApiError, Camera, CameraPatch, CameraState, CaptionRequest, CaptionTranslation,
+    CaptureReceipt, CaptureStatus, ClassId, DispatchAction, Frame,
     FrameReceipt, Health, Incident, IncidentPatch, IncidentSummary, Job, JobReceipt, JobRequest,
     MailReply, MailRoute, Reason, ReviewItem, ReviewPatch, Status, VisionResult,
 )
@@ -265,6 +265,10 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     @router.get("/health", response_model=Health)
     def health():
         return runtime.health()
+
+    @router.post("/captions/russian", response_model=CaptionTranslation, responses={422: {"model": ApiError}})
+    async def russian_caption(request: CaptionRequest):
+        return {"text": await runtime.translate_caption(request.text)}
 
     @router.get("/cameras", response_model=list[CameraState])
     def cameras():

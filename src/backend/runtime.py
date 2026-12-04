@@ -3,18 +3,21 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import subprocess
 import sys
 import time
 from contextlib import contextmanager, suppress
+from functools import cached_property
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from pydantic import ValidationError
 
+from src.vision.adapter import NoRedirect
 from .models import Health, VisionResult
 from .model_update import active_model
 
@@ -99,6 +102,8 @@ class Runtime:
         self.engine_key = None
         self.engine_started = None
         self.startup_limit = ENGINE_STARTUP_TIMEOUT
+        self.caption_cache = {}
+        self.engine_in_use = asyncio.Lock()
 
     def start(self):
         if self.mock:
@@ -187,15 +192,50 @@ class Runtime:
                 process.kill()
                 process.wait()
 
-    def mock_result(self, image):
+    @cached_property
+    def fixtures(self):
         fixtures = self.payload / "demo" / "expected.json"
-        if fixtures.is_file():
+        return {entry["sha256"]: entry["result"] for entry in read_json(fixtures)} if fixtures.is_file() else {}
+
+    def mock_result(self, image):
+        if self.fixtures:
             with image.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
-            match = next((entry for entry in read_json(fixtures) if entry["sha256"] == digest), None)
-            if match:
-                return match["result"]
-        return {"frame_status": "no_findings", "findings": []}
+            if digest in self.fixtures:
+                return self.fixtures[digest]
+        return {"frame_status": "no_findings", "findings": [], "warnings": []}
+
+    async def translate_caption(self, text):
+        if text in self.caption_cache:
+            return self.caption_cache[text]
+        if self.mock or self.status != "ready" or self.engine_in_use.locked():
+            return None
+        # Captions are optional. Never start one while a camera is being analyzed.
+        async with self.engine_in_use:
+            translated = await asyncio.to_thread(self._translate_caption, text)
+        if translated:
+            if len(self.caption_cache) >= 128:
+                self.caption_cache.pop(next(iter(self.caption_cache)))
+            self.caption_cache[text] = translated
+        return translated
+
+    def _translate_caption(self, text):
+        data = {"model": "focus", "temperature": 0, "max_tokens": 240, "messages": [
+            {"role": "system", "content": "Переведи текст на русский. Сохрани сомнения и верни только перевод."},
+            {"role": "user", "content": text},
+        ]}
+        request = Request(self.engine_url + "/v1/chat/completions", data=json.dumps(data).encode(), headers={
+            "Authorization": "Bearer " + self.engine_key, "Content-Type": "application/json",
+        })
+        try:
+            with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=5) as response:
+                choice = json.loads(response.read(48_000))["choices"][0]
+            translated = choice["message"]["content"].strip()
+            if (choice.get("finish_reason") != "length" and len(translated) <= 1500
+                    and re.search(r"[а-яё]", translated, re.I)):
+                return translated
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            return None
 
     async def analyze(self, image: Path, zones, width, height, *, agents=None,
                       agents_by_zone=None, recent_precipitation=False):
@@ -207,8 +247,11 @@ class Runtime:
                 scopes["agents_by_zone"] = agents_by_zone
             if recent_precipitation:
                 scopes["recent_precipitation"] = True
-            raw = (await asyncio.to_thread(self.mock_result, image) if self.mock
-                   else await self._call_adapter(image, zones, **scopes))
+            if self.mock:
+                raw = await asyncio.to_thread(self.mock_result, image)
+            else:
+                async with self.engine_in_use:
+                    raw = await self._call_adapter(image, zones, **scopes)
             result = VisionResult.model_validate(raw)
             if agents is not None or agents_by_zone is not None:
                 findings = []

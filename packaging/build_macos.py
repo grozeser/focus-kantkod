@@ -56,6 +56,7 @@ def main():
         subprocess.run([
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
             "--name", "Focus", "--osx-bundle-identifier", "local.focusteam.workstation",
+            "--icon", str(ROOT / "src/desktop/assets/focus.ico"),
             "--distpath", str(out), "--workpath", str(work / "compile"), "--specpath", str(work),
             "--paths", str(ROOT), "--collect-submodules", "uvicorn", "--exclude-module", "tkinter",
             "--hidden-import", "src.desktop.__main__", "--hidden-import", adapter,

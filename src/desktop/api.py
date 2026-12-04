@@ -1,10 +1,24 @@
 import json
+import re
 from pathlib import Path
 
 from PySide6.QtCore import QFile, QIODevice, QObject, QUrl, QUrlQuery
 from PySide6.QtNetwork import (
     QHttpMultiPart, QHttpPart, QNetworkAccessManager, QNetworkProxy, QNetworkReply, QNetworkRequest,
 )
+
+
+def russian_caption(api, text, show, fallback):
+    if not re.search(r"[a-z]", text, re.I) or re.search(r"[а-яё]", text, re.I):
+        show(text)
+        return
+    show(fallback)
+
+    def translated(result, error):
+        if not error and isinstance(result, dict) and (caption := result.get("text")):
+            show(caption)
+
+    api.request("POST", "/captions/russian", translated, data={"text": text[:1000]})
 
 
 def workstation_record(item):

@@ -51,6 +51,14 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CaptionRequest(Input):
+    text: Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class CaptionTranslation(BaseModel):
+    text: str | None
+
+
 class Geo(Input):
     latitude: Annotated[float, Field(ge=-90, le=90)]
     longitude: Annotated[float, Field(ge=-180, le=180)]

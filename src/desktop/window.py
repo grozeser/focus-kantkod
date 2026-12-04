@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
+from .api import russian_caption
 from .domain import (
     ACTIONS, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLASSES, CLOSED, DISPATCH_STATES,
     PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, elapsed_hms, incident_clock, priority,
@@ -185,6 +186,9 @@ class FocusWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.build(maps_key, profile)
+        self.detail_timer = QTimer(self)
+        self.detail_timer.setInterval(1000)
+        self.detail_timer.timeout.connect(self.update_incident_clocks)
         self.refresh_data()
         self.refresh_health()
         self.health_timer = QTimer(self)
@@ -197,9 +201,6 @@ class FocusWindow(QMainWindow):
             self.queue_timer.timeout.connect(self.refresh_monitor)
         self.queue_timer.start(self.settings_panel.refresh.value() * 1000)
         self.settings_panel.refresh_changed.connect(self.set_refresh_interval)
-        self.detail_timer = QTimer(self)
-        self.detail_timer.setInterval(1000)
-        self.detail_timer.timeout.connect(self.update_incident_clocks)
 
     def build(self, maps_key, profile):
         content = FocusBackdrop()
@@ -841,7 +842,12 @@ class FocusWindow(QMainWindow):
         if item.get("captured_at"):
             self.frame_info.setText("Наблюдение " + display_time(item["captured_at"]))
         else:
-            self.frame_info.setText(str((self.current_incident or {}).get("description") or ""))
+            def show(caption):
+                if revision == (self.detail_revision, self.evidence_revision):
+                    self.frame_info.setText(caption)
+
+            russian_caption(self.api, str((self.current_incident or {}).get("description") or ""), show,
+                            "Признаки выделены на кадре.")
 
     def choose_after(self):
         incident = self.current_incident

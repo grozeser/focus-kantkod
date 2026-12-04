@@ -5,6 +5,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt
 from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
+from .api import russian_caption
 from .domain import CLASSES, city_time
 from .report import fill_options
 
@@ -111,6 +112,7 @@ class Monitoring(QWidget):
         if item.get("conditional_checks"):
             weather = {
                 "fresh": "Почасовой прогноз обновлён", "stale": "Прогноз устарел",
+                "archive": "Осадки на дату снимка взяты из архива",
                 "unavailable": "Прогноз недоступен", "demo_storm": "Демо · сильный ветер и заморозки",
                 "demo_calm": "Демо · спокойная погода",
             }.get(item.get("weather_status"), "Условный анализ включён")
@@ -202,6 +204,13 @@ class Monitoring(QWidget):
         if frame := item.get("frame"):
             finding = [{"bbox_xyxy": item["bbox_xyxy"], "state": "uncertain"}] if item.get("bbox_xyxy") else []
             self.show_frame(frame["id"], finding)
+            revision = self.frame_revision
+
+            def show(caption):
+                if revision == self.frame_revision:
+                    self.problem.setText(caption)
+
+            russian_caption(self.api, str(item.get("reason") or ""), show, "Проверьте выделенную область кадра.")
         else:
             self.frame_revision += 1
             self.preview.show_image()

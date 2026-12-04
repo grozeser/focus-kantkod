@@ -10,19 +10,15 @@ VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 PARTS = {"model": "weights.gguf", "projector": "projector.gguf"}
 
 
-def model_image_edge(package):
-    value = json.loads((package / "model.json").read_text(encoding="utf-8-sig")).get("image_edge", 768)
-    if type(value) is not int or value not in (384, 512, 768):
-        raise ValueError("Недопустимый размер кадра модели.")
-    return value
-
-
 def checked_manifest(package):
     root = package.resolve()
     document = json.loads((root / "model.json").read_text(encoding="utf-8-sig"))
     version = document["version"]
     if not isinstance(version, str) or not VERSION.fullmatch(version) or version.endswith("."):
         raise ValueError("Недопустимая версия модели.")
+    edge = document.get("image_edge", 768)
+    if type(edge) is not int or edge not in (384, 512, 768):
+        raise ValueError("Недопустимый размер кадра модели.")
     parts = {}
     for role in PARTS:
         path = (root / document[role]).resolve(strict=True)
@@ -35,7 +31,7 @@ def checked_manifest(package):
         parts[role] = (path, digest.lower())
     if parts["model"][0] == parts["projector"][0]:
         raise ValueError("Веса и мультимодальный проектор должны быть разными файлами.")
-    return version, parts
+    return version, parts, edge
 
 
 def verified_copy(source, destination, expected):
@@ -54,8 +50,7 @@ def verified_copy(source, destination, expected):
 
 
 def install_model(profile, package):
-    version, files = checked_manifest(package)
-    image_edge = model_image_edge(package)
+    version, files, image_edge = checked_manifest(package)
     root = profile / "models"
     root.mkdir(exist_ok=True, parents=True)
     installed = root / version
@@ -89,11 +84,11 @@ def active_model(profile):
     installed = (root / version).resolve()
     if not installed.is_relative_to(root) or installed == root:
         raise ValueError("Каталог модели выходит за пределы профиля.")
-    actual, files = checked_manifest(installed)
+    actual, files, image_edge = checked_manifest(installed)
     if actual != version:
         raise ValueError("Версия модели расходится с манифестом.")
     for path, digest in files.values():
         with path.open("rb") as source:
             if hashlib.file_digest(source, "sha256").hexdigest() != digest:
                 raise ValueError(f"Установленный файл {path.name} повреждён.")
-    return {"version": version, "image_edge": model_image_edge(installed), **{key: entry[0] for key, entry in files.items()}}
+    return {"version": version, "image_edge": image_edge, **{key: entry[0] for key, entry in files.items()}}

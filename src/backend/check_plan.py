@@ -127,7 +127,7 @@ class AnalysisPlanner:
             now = self.demo_clock.get(camera.id, now - timedelta(minutes=2)) + timedelta(minutes=2)
             self.demo_clock[camera.id] = now
         weather = self.context(camera, now, captured)
-        at = captured or now
+        at = now if self.mock and camera.demo_weather else captured or now
         local_hour = at.astimezone(timezone(timedelta(hours=camera.utc_offset_hours))).hour
         lights_on = in_hours(local_hour, *camera.lighting_hours)
         scopes, samples, warnings, reasons = {}, {}, [], {}
