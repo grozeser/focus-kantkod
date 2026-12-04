@@ -14,7 +14,7 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from PIL import Image
 from transformers import AutoProcessor, Qwen3VLForConditionalGeneration, Trainer, TrainingArguments, set_seed
 
-from src.vision.adapter import PROMPT
+from src.vision.adapter import CONTAINER_PROMPT, PROMPT
 from training.data import load_labels
 
 BASE = "Qwen/Qwen3-VL-2B-Instruct"
@@ -22,13 +22,13 @@ REVISION = "89644892e4d85e24eaac8bacfd4f463576704203"
 TARGET_MODULES = r"model[.]language_model[.]layers[.]{}[.]self_attn[.](q_proj|k_proj|v_proj|o_proj)"
 
 
-def collator(processor):
+def collator(processor, image_edge=1280, prompt=PROMPT):
     def prepare(rows):
         row, = rows
         with Image.open(row["path"]) as source:
             image = source.convert("RGB")
-        image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
-        user = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": PROMPT}]}
+        image.thumbnail((image_edge, image_edge), Image.Resampling.LANCZOS)
+        user = {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt}]}
         assistant = {"role": "assistant", "content": json.dumps(row["target"], ensure_ascii=False)}
         prefix = processor.apply_chat_template([user], tokenize=False, add_generation_prompt=True)
         full = processor.apply_chat_template([user, assistant], tokenize=False)
@@ -72,15 +72,22 @@ def fit(args):
     layer_pattern = f"(?:{layers - 2}|{layers - 1})" if use_cpu else r"\d+"
     target_modules = TARGET_MODULES.format(layer_pattern)
     rank = 8 if use_cpu else 16
-    model = get_peft_model(model, LoraConfig(
-        task_type="CAUSAL_LM", r=rank, lora_alpha=rank * 2, lora_dropout=0.05, target_modules=target_modules,
-    ))
+    if args.init_adapter:
+        model = PeftModel.from_pretrained(model, args.init_adapter, is_trainable=True)
+        rank = model.peft_config["default"].r
+        target_modules = model.peft_config["default"].target_modules
+        if isinstance(target_modules, set):
+            target_modules = sorted(target_modules)
+    else:
+        model = get_peft_model(model, LoraConfig(
+            task_type="CAUSAL_LM", r=rank, lora_alpha=rank * 2, lora_dropout=0.05, target_modules=target_modules,
+        ))
     model.peft_config["default"].base_model_name_or_path = BASE
     model.peft_config["default"].revision = REVISION
     model.print_trainable_parameters()
     strategy = "steps" if args.smoke else "epoch"
     config = TrainingArguments(
-        output_dir=str(args.out), learning_rate=2e-4, max_steps=args.steps if args.smoke else -1,
+        output_dir=str(args.out), learning_rate=args.learning_rate, max_steps=args.steps if args.smoke else -1,
         num_train_epochs=args.epochs, per_device_train_batch_size=1, per_device_eval_batch_size=1,
         gradient_accumulation_steps=1 if args.smoke else 8, gradient_checkpointing=not use_cpu,
         gradient_checkpointing_kwargs={"use_reentrant": False}, bf16=not use_cpu, logging_steps=1,
@@ -98,9 +105,12 @@ def fit(args):
         "device": "cpu" if use_cpu else torch.cuda.get_device_name(), "transformers": transformers.__version__,
         "peft": peft.__version__, "accelerate": accelerate.__version__,
         "target_modules": target_modules, "rank": rank, "training": config.to_dict(),
+        "continued_adapter": bool(args.init_adapter), "image_edge": args.image_edge,
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     trainer = Trainer(model=model, args=config, train_dataset=train, eval_dataset=validation,
-                      data_collator=collator(processor))
+                      data_collator=collator(processor, args.image_edge, CONTAINER_PROMPT if args.container_focus else (
+                          PROMPT + ("\nKeep every evidence and warning to one short sentence in Russian." if args.compact else "")
+                      )))
     trainer.train()
     if trainer.state.best_model_checkpoint is None:
         raise RuntimeError("Training did not select a validation checkpoint")
@@ -133,6 +143,11 @@ def main():
     train.add_argument("--steps", type=int, default=2, help="Optimizer updates in smoke mode")
     train.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     train.add_argument("--base-dir", type=Path, help="Local copy of the pinned base revision")
+    train.add_argument("--init-adapter", type=Path, help="Continue an existing PEFT adapter")
+    train.add_argument("--image-edge", type=int, choices=(384, 512, 768, 1280), default=1280)
+    train.add_argument("--learning-rate", type=float, default=2e-4)
+    train.add_argument("--compact", action="store_true", help="Use the concise-evidence prompt")
+    train.add_argument("--container-focus", action="store_true", help="Use the runtime's container-only prompt")
     export = commands.add_parser("merge")
     export.add_argument("adapter", type=Path)
     export.add_argument("out", type=Path)

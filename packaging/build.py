@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def build(args):
     out = args.out.resolve()
     work = args.work.resolve()
-    iscc = args.iscc.resolve(strict=True)
+    iscc = args.iscc.resolve(strict=True) if not args.portable else None
     spec = work / "spec"
     frozen = work / "frozen"
     brand_icon = ROOT / "src" / "desktop" / "assets" / "focus.ico"
@@ -62,6 +62,11 @@ def build(args):
     collect(bundle / "licenses" / "python")
     if not args.probe:
         write_qt_notice(bundle / "licenses" / "Qt-Notice.txt")
+    if args.portable:
+        published = out / "Focus"
+        copytree(bundle, published)
+        print(published)
+        return
     defines = [f"/DBuildDir={bundle}", f"/DAppVersion={APP_VERSION}", f"/O{out}"]
     if args.probe:
         defines.append("/DProbeBuild")
@@ -81,7 +86,8 @@ def build(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build the Windows x64 Focus installer")
-    parser.add_argument("--iscc", required=True, type=Path)
+    parser.add_argument("--iscc", type=Path)
+    parser.add_argument("--portable", action="store_true", help="Copy the tested application folder without Inno Setup")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--work", type=Path, default=ROOT / "build")
     parser.add_argument("--payload", type=Path)
@@ -94,6 +100,8 @@ if __name__ == "__main__":
     mode.add_argument("--vision-preview", action="store_true",
                       help="Package local image analysis with the interim desktop interface")
     options = parser.parse_args()
+    if not options.portable and options.iscc is None:
+        parser.error("--iscc is required for an installer")
     if sys.platform != "win32" or sys.maxsize < 2**32:
         parser.error("Use 64-bit Python on Windows")
     if options.payload is not None:

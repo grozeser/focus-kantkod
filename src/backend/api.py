@@ -7,7 +7,7 @@ import secrets
 import tempfile
 import warnings
 from contextlib import asynccontextmanager
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
 from uuid import UUID
@@ -20,6 +20,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+from src.vision.adapter import AnalysisError as VisionAnalysisError
 from src.vision.agents import DEFAULT_AGENTS
 
 from .capture import CameraMonitor, RtspDecoder
@@ -33,6 +34,7 @@ from .models import (
 )
 from .runtime import AnalysisError, Runtime, profile_lock, read_json
 from .store import Store, StoreError, frame_view
+from .weather import exif_capture_time
 
 LOGGER = logging.getLogger(__name__)
 FORMATS = {"PNG": ".png", "JPEG": ".jpg"}
@@ -84,10 +86,10 @@ def image_dimensions(path):
     return extension, width, height
 
 
-async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras):
+async def work_queue(store, runtime, cameras, planner, priority_cameras):
     def finish(frame, result, *, checked=()):
         store.finish(frame, result, checked=checked)
-        if frame["camera_id"]:
+        if frame["camera_id"] and result.frame_status != "skipped":
             notes = planner.latest.setdefault(frame["camera_id"], {})
             notes["image_quality"] = ("waiting" if result.frame_status == "insufficient_view" else "available")
 
@@ -106,37 +108,43 @@ async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras
                 raise AnalysisError("frame_unreadable")
             camera = cameras.get(frame["camera_id"])
             zones = json.loads(frame["zones"] or "{}")
+            observed = frame["captured_at"] or frame["received_at"]
+            captured = datetime.fromisoformat(observed) if observed else None
             if runtime.mock and frame["filename"] == "18-empty-container.png" and store.is_control_job(frame["job_id"]):
                 result = await runtime.analyze(image_path, zones, width, height, agents={"overflowing_container"})
                 finish(frame, result, checked={"overflowing_container"})
-            elif camera is not None and camera.conditional_checks:
-                manual = not frame["automatic"] and not runtime.mock
-                if frame["automatic"] and monitor.was_requested(frame["id"]):
-                    manual = True
-                scopes, quality_warnings, now = await asyncio.to_thread(
-                    planner.plan, image_path, camera, zones, manual=manual,
+            elif camera is not None and (camera.conditional_checks or camera.scheduled_agents):
+                manual = not frame["automatic"] and (not runtime.mock or not camera.conditional_checks
+                                                     or frame["received_at"] is not None)
+                plan = await asyncio.to_thread(
+                    planner.plan, image_path, camera, zones, manual=manual, captured=captured,
                 )
-                if any(scopes.values()):
-                    result = await runtime.analyze(image_path, zones, width, height, agents_by_zone=scopes)
-                    if quality_warnings:
+                if any(plan.scopes.values()):
+                    result = await runtime.analyze(image_path, zones, width, height, agents_by_zone=plan.scopes,
+                                                   recent_precipitation=plan.recent_rain)
+                    if plan.warnings:
                         result = result.model_copy(update={
-                            "warnings": [*result.warnings, *quality_warnings][:100],
+                            "warnings": [*result.warnings, *plan.warnings][:100],
                             "frame_status": result.frame_status if result.findings else "insufficient_view",
                         })
                     # A clean result can close a case only when all visible zones checked its class.
-                    finish(frame, result, checked=set.intersection(*(set(scope) for scope in scopes.values())))
-                    planner.completed(camera.id, scopes, now)
+                    finish(frame, result, checked=set.intersection(*(set(scope) for scope in plan.scopes.values())))
+                    planner.completed(camera, plan)
                 else:
                     finish(frame, VisionResult(
-                        frame_status="insufficient_view" if quality_warnings else "skipped",
-                        findings=[], warnings=quality_warnings,
+                        frame_status="insufficient_view" if plan.warnings else "skipped",
+                        findings=[], warnings=plan.warnings,
                     ))
             else:
                 agents = camera.agents if camera is not None else None
                 scopes = {"agents": agents} if agents is not None else {}
+                if camera and captured and (agents is None or "flooding" in agents):
+                    context = await asyncio.to_thread(planner.context, camera, datetime.now(timezone.utc), captured)
+                    if context.recent_rain:
+                        scopes["recent_precipitation"] = True
                 result = await runtime.analyze(image_path, zones, width, height, **scopes)
                 finish(frame, result, checked=agents if agents is not None else DEFAULT_AGENTS)
-        except AnalysisError as exc:
+        except (AnalysisError, VisionAnalysisError) as exc:
             store.fail(frame["job_id"], exc.code)
         except StoreError:
             store.fail(frame["job_id"], "frame_unreadable")
@@ -149,11 +157,12 @@ async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras
 
 
 def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysis_timeout=90,
-               ffmpeg: Path | None = None, direct_mail=False):
+               ffmpeg: Path | None = None, direct_mail=False, detailed_vision=False):
     if not token:
         raise ValueError("Session token is required")
     store = Store(data_dir)
-    runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout)
+    runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout,
+                      detailed_vision=detailed_vision)
     decoder = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     monitor = CameraMonitor(store, RtspDecoder(ffmpeg or payload / "ffmpeg" / decoder), image_dimensions)
     planner = AnalysisPlanner(mock=mock)
@@ -164,7 +173,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
         camera = configured.get(row["id"])
         return {
             **monitor.camera_view(row), **planner.latest.get(row["id"], {}),
-            "conditional_checks": bool(camera and camera.conditional_checks),
+            "conditional_checks": bool(camera and (camera.conditional_checks or camera.scheduled_agents)),
         }
 
     @asynccontextmanager
@@ -194,10 +203,10 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
             runtime.start()
             configured.update({camera.id: camera for camera in cameras})
             priority_cameras = [
-                camera.id for camera in cameras if camera.conditional_checks and camera.agents
-                and EMERGENCY_CLASSES.intersection(camera.agents)
+                camera.id for camera in cameras if (camera.conditional_checks or camera.scheduled_agents)
+                and EMERGENCY_CLASSES.intersection(camera.agents or camera.scheduled_agents or DEFAULT_AGENTS)
             ]
-            workers = work_queue(store, runtime, configured, planner, monitor, priority_cameras), monitor.run()
+            workers = work_queue(store, runtime, configured, planner, priority_cameras), monitor.run()
             tasks = [asyncio.create_task(worker) for worker in workers]
             if dispatch:
                 tasks.append(asyncio.create_task(dispatch.run(monitor)))
@@ -303,7 +312,8 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                         raise StoreError("image_too_large")
                     target.write(chunk)
             extension, width, height = image_dimensions(staged)
-            timestamp = captured_at.astimezone(timezone.utc).isoformat(timespec="microseconds") if captured_at else None
+            captured = captured_at or exif_capture_time(staged)
+            timestamp = captured.astimezone(timezone.utc).isoformat(timespec="microseconds") if captured else None
             return {"id": store.put_frame(staged, extension, name, camera_id, timestamp, width, height)}
         finally:
             staged.unlink(missing_ok=True)

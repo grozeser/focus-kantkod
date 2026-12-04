@@ -123,9 +123,6 @@ class CameraMonitor:
     def source_error(self, camera_id):
         return "invalid_rtsp_source" if camera_id in self.invalid_sources else "camera_source_unconfigured"
 
-    def was_requested(self, frame_id):
-        return any(result.get("frame_id") == frame_id for result in self.results.values())
-
     def request_status(self, request_id):
         if request_id not in self.results:
             raise StoreError("not_found")
@@ -172,7 +169,8 @@ class CameraMonitor:
             received = utc_now()
             extension, width, height = self.validate_image(staged)
             frame_id = self.store.put_frame(staged, extension, "rtsp" + extension, camera_id, None,
-                                            width, height, received_at=received)
+                                            width, height, received_at=received,
+                                            manual_capture=bool(request))
             if request:
                 job_id = self.store.camera(camera_id)["last_job_id"]
                 self.results[request].update(status="done", frame_id=frame_id, job_id=job_id)

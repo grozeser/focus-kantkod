@@ -1,4 +1,4 @@
-"""Analysis scheduling rules to integrate after the next team release."""
+"""Weather, visibility and intervals that decide which camera checks are due."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -137,10 +137,10 @@ def select_checks(
             decisions[kind] = Decision("blurred" if frame.blurred else "container_visible", not frame.blurred)
         elif kind not in rules:
             continue
-        elif kind in requested:
-            decisions[kind] = Decision("operator_request", True)
         elif not frame.readable or frame.blurred:
             decisions[kind] = Decision("insufficient_view", False)
+        elif kind in requested:
+            decisions[kind] = Decision("operator_request", True)
         elif kind == "streetlight_outage" and not frame.lights_expected_on:
             decisions[kind] = Decision("lights_not_expected", False)
         else:

@@ -118,6 +118,7 @@ def main():
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--payload", type=Path)
     parser.add_argument("--ffmpeg", type=Path, help="Use a local FFmpeg executable for development")
+    parser.add_argument("--detailed-vision", action="store_true", help="Use higher resolution for small visual details")
     model = parser.add_mutually_exclusive_group()
     model.add_argument("--install-model", type=Path, metavar="PACKAGE_DIR")
     model.add_argument("--use-bundled-model", action="store_true")
@@ -154,7 +155,8 @@ def main():
         return 0
     token = secrets.token_urlsafe(32)
     ffmpeg = args.ffmpeg.resolve(strict=True) if args.ffmpeg else None
-    app = create_app(data_dir, payload, token, mock=mock, ffmpeg=ffmpeg, direct_mail=True)
+    app = create_app(data_dir, payload, token, mock=mock, ffmpeg=ffmpeg, direct_mail=True,
+                     detailed_vision=args.detailed_vision)
     server = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=5,
     ))

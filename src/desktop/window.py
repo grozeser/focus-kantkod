@@ -471,6 +471,13 @@ class FocusWindow(QMainWindow):
         self.import_list.setAccessibleName("Кадры для анализа")
         self.import_list.currentItemChanged.connect(self.preview_upload)
         left_layout.addWidget(self.import_list, 1)
+        self.capture_time = QLineEdit()
+        self.capture_time.setAccessibleName("Время съёмки выбранного кадра с часовым поясом")
+        self.capture_time.setPlaceholderText("Время кадра · 2026-12-04T11:00:00+02:00")
+        self.capture_time.setToolTip("Необязательно. Укажите время выбранного фото, если оно отсутствует в EXIF.")
+        self.capture_time.setEnabled(False)
+        self.capture_time.textEdited.connect(self.save_capture_time)
+        left_layout.addWidget(self.capture_time)
         self.files_button = QPushButton("Добавить JPG / PNG")
         self.files_button.clicked.connect(self.choose_files)
         self.folder_button = QPushButton("Добавить папку кадров")
@@ -1037,14 +1044,22 @@ class FocusWindow(QMainWindow):
 
     def preview_upload(self, row, _previous):
         self.import_preview.show_image()
+        record = row.data(ROLE) if row is not None else {}
+        self.capture_time.setText(record.get("captured_at", ""))
+        self.capture_time.setEnabled(bool(record) and not record.get("frame_id") and not self.active_path)
         if row is not None:
-            record = row.data(ROLE)
             pixmap = self.read_image(record["path"])
             self.import_info.setText(
                 record.get("note", Path(record["path"]).name) if pixmap is not None
                 else "Кадр повреждён или превышает ограничение размера."
             )
             self.import_preview.show_image(pixmap, record.get("findings", []))
+
+    def save_capture_time(self, text):
+        if row := self.import_list.currentItem():
+            record = row.data(ROLE)
+            record["captured_at"] = text.strip()
+            row.setData(ROLE, record)
 
     def start_batch(self):
         if self.active_path:
@@ -1056,7 +1071,7 @@ class FocusWindow(QMainWindow):
         if not self.pending_imports:
             self.notice.setText("Все кадры из набора уже обработаны.")
             return
-        for widget in (self.files_button, self.folder_button, self.analyze_button, self.camera_choice):
+        for widget in (self.files_button, self.folder_button, self.analyze_button, self.camera_choice, self.capture_time):
             widget.setEnabled(False)
         self.process_next()
 
@@ -1065,6 +1080,7 @@ class FocusWindow(QMainWindow):
             self.active_path = None
             for widget in (self.files_button, self.folder_button, self.analyze_button, self.camera_choice):
                 widget.setEnabled(True)
+            self.preview_upload(self.import_list.currentItem(), None)
             self.notice.setText("Обработка набора завершена. Результат указан рядом с каждым кадром.")
             self.refresh_incidents()
             return
@@ -1077,9 +1093,17 @@ class FocusWindow(QMainWindow):
         elif record.get("frame_id"):
             self.create_job(row, {"id": record["frame_id"]}, None)
         else:
+            timestamp = record.get("captured_at")
+            if timestamp:
+                try:
+                    if datetime.fromisoformat(timestamp).utcoffset() is None:
+                        raise ValueError("Missing UTC offset")
+                except ValueError:
+                    self.finish_frame(row, None, "Укажите дату, время и пояс, например 2026-12-04T11:00:00+02:00.")
+                    return
             self.api.request(
                 "UPLOAD", "/frames", lambda reply, error: self.create_job(row, reply, error),
-                data={"path": self.active_path, "camera_id": self.camera_choice.currentData()},
+                data={"path": self.active_path, "camera_id": self.camera_choice.currentData(), "captured_at": timestamp},
             )
 
     def create_job(self, row, reply, error):

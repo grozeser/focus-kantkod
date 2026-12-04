@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from src.image_geometry import box_iou as iou
+
 from .models import (
     EMERGENCY_CLASSES, SCHEMA_VERSION, Camera, IncidentPatch, ReviewPatch, Status, VisionResult,
     VisionWarning, utc_now,
@@ -141,13 +143,6 @@ def require(row, error="not_found"):
     return row
 
 
-def iou(left, right):
-    lx, ly, rx, ry = left
-    ll, lt, rr, rb = right
-    intersection = max(0, min(rx, rr) - max(lx, ll)) * max(0, min(ry, rb) - max(ly, lt))
-    return intersection / ((rx - lx) * (ry - ly) + (rr - ll) * (rb - lt) - intersection)
-
-
 def relative_bbox(box, width, height):
     left, top, right, bottom = box
     return left / width, top / height, right / width, bottom / height
@@ -234,7 +229,7 @@ class Store:
             db.execute("UPDATE camera SET connection_status=?, error_code=? WHERE id=?", (status, error, camera_id))
 
     def put_frame(self, staged, extension, filename, camera_id, captured_at, width, height, *,
-                  received_at=None, preserve_source=False):
+                  received_at=None, preserve_source=False, manual_capture=False):
         frame_id = str(uuid4())
         dest = self.frames / (frame_id + extension)
         try:
@@ -249,19 +244,19 @@ class Store:
                 else:
                     staged.replace(dest)
                 if received_at is not None:
-                    self._submit_capture(db, frame_id, camera_id, received_at)
+                    self._submit_capture(db, frame_id, camera_id, received_at, automatic=not manual_capture)
         except BaseException:
             dest.unlink(missing_ok=True)
             raise
         return frame_id
 
     @staticmethod
-    def _submit_capture(db, frame_id, camera_id, received_at):
+    def _submit_capture(db, frame_id, camera_id, received_at, *, automatic=True):
         replaced = db.execute(
             """UPDATE job SET status='failed', error_code='capture_superseded'
                WHERE automatic=1 AND status='queued' AND frame_id IN
                (SELECT id FROM frame WHERE camera_id=?)""", (camera_id,),
-        ).rowcount
+        ).rowcount if automatic else 0
         db.execute(
             """UPDATE camera SET last_frame_at=?, last_frame_id=?, connection_status='online',
                error_code=NULL, skipped_frames=skipped_frames+? WHERE id=?""",
@@ -269,7 +264,7 @@ class Store:
         )
         db.execute(
             """INSERT INTO job(id, frame_id, status, submitted_at, automatic)
-               VALUES (?, ?, 'queued', ?, 1)""", (str(uuid4()), frame_id, utc_now()),
+               VALUES (?, ?, 'queued', ?, ?)""", (str(uuid4()), frame_id, utc_now(), int(automatic)),
         )
 
     def frame(self, frame_id):
@@ -335,7 +330,8 @@ class Store:
             if result.frame_status == "insufficient_view" and not warnings:
                 warnings.append(VisionWarning(reason_code="insufficient_view", reason="Недостаточно видно."))
             for finding in result.findings:
-                unreliable = result.frame_status == "insufficient_view" or any(
+                # A blocked zone does not invalidate evidence in another zone of the same frame.
+                unreliable = any(
                     warning.reason_code != "uncertain_object" and (
                         warning.bbox_xyxy is None and (warning.zone_id is None or warning.zone_id == finding.zone_id)
                         or warning.bbox_xyxy is not None and iou(finding.bbox_xyxy, warning.bbox_xyxy) > 0
@@ -566,10 +562,12 @@ class Store:
     def due_deliveries(self):
         with self.connect() as db:
             return self._mail_rows(db, """m.sent_at IS NULL AND m.replaced_at IS NULL AND m.delivery_error=0
-                                          AND (m.retry_at IS NULL OR m.retry_at<=?)""", (utc_now(),), limit=8)
+                                          AND (m.retry_at IS NULL OR m.retry_at<=?)""", (utc_now(),), limit=8,
+                                   oldest_first=True)
 
     @staticmethod
-    def _mail_rows(db, where, args=(), *, limit=1000):
+    def _mail_rows(db, where, args=(), *, limit=1000, oldest_first=False):
+        order = "m.rowid" if oldest_first else "f.observed_at DESC, m.rowid DESC"
         return db.execute(
             f"""SELECT m.*, t.incident_id AS ticket_id, t.completed_at, t.control_issue, t.note,
                        i.class_id, i.location, i.camera_id, c.name AS camera_name, c.area,
@@ -582,7 +580,7 @@ class Store:
                 LEFT JOIN dispatch_mail m ON m.incident_id=t.incident_id
                 JOIN finding f ON f.id=i.evidence_finding_id JOIN frame ON frame.id=f.frame_id
                 LEFT JOIN camera c ON c.id=i.camera_id
-                WHERE {where} ORDER BY f.observed_at DESC, m.rowid DESC LIMIT ?""", (*args, limit),
+                WHERE {where} ORDER BY {order} LIMIT ?""", (*args, limit),
         ).fetchall()
 
     def mailbox(self):
