@@ -116,3 +116,7 @@ $python = (Resolve-Path .venv/Scripts/python.exe).Path
 Для комплекта с внешним FFmpeg добавьте `--external-ffmpeg` к команде сборки Windows. В таком комплекте анализ JPG/PNG работает сразу. Для RTSP передайте `--ffmpeg` при запуске `Focus.exe` или положите согласованный декодер в `payload/ffmpeg/ffmpeg.exe` внутри каталога установки.
 
 Скрипт `python packaging/build_macos.py --out dist/macos` собирает тестовый `Focus.app` на Mac с Python 3.13 и зависимостями из `requirements-dev.txt`. Для сборки с распознаванием укажите `--payload /путь/к/комплекту` с GGUF, проектором, манифестом, демонстрационными кадрами, лицензиями и нативными `llama/llama-server` и `ffmpeg/ffmpeg`. Для Intel и Apple Silicon запускайте сборку с нативным Python и инструментами нужной архитектуры. Приёмка на Mac и подпись пакета остаются отдельными этапами.
+
+## Сборка с каталогом 3 × 15
+
+[Активный каталог и условия распознавания](docs/active-catalog.md) · [Windows-демо](https://github.com/grozeser/focus/releases/tag/v0.3.4-catalog-demo)
