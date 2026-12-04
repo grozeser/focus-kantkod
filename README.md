@@ -13,8 +13,10 @@
 
 | Версия | Где найти |
 | --- | --- |
-| v0.3.2, демо с контрольными кадрами | [Исходники демосборки](https://github.com/grozeser/focus/tree/v0.3.2-demo) · [Актуальная ветка и инструкция сборки](https://github.com/grozeser/focus/tree/release/focus-v0.3.2) |
+| v0.3.2, демо с контрольными кадрами | [Сборки Windows и macOS](https://github.com/grozeser/focus/actions/runs/47354065253) · [Исходники и инструкция сборки](https://github.com/grozeser/focus/tree/release/focus-v0.3.2) |
 | v0.3.1, маршрутизация заявок и новые сценарии камер | [Исходники](https://github.com/grozeser/focus/tree/v0.3.1) |
 | v0.3.0, Windows x64 с моделью | [Установщик из частей, инструкция и контрольные суммы](https://github.com/grozeser/focus/releases/tag/v0.3.0) |
 
-Установщики Windows рассчитаны на x64, Windows 10 1809 и более новые версии. На macOS требуется нативная сборка и проверка на целевой архитектуре. Инструкция по запуску и тестированию находится в README релизной ветки.
+Для Windows используйте установщик x64 на Windows 10 1809+ или Windows 11. Для macOS 14.4+ выберите архив для своего процессора: Intel (X64) или Apple Silicon (ARM64). Пакеты и SHA-256 находятся в разделе Artifacts указанного прогона GitHub Actions. [Поддерживаемые платформы Qt 6.12](https://doc.qt.io/qt-6/supported-platforms.html).
+
+Нативная сборка для Windows 7 требует отдельного переноса с Python 3.13 и PySide6 на стек, совместимый с этой системой, и тестирования на Windows 7 SP1. Текущие установщики Windows 7 не поддерживают. [Требования Python 3.13 для Windows](https://docs.python.org/3.13/using/windows.html).
