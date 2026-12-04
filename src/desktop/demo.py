@@ -237,7 +237,8 @@ class DemoApi(QObject):
             return best
         incident_id = uuid4().hex
         incident = {
-            **signal, "id": incident_id, "status": "pending", "history": [],
+            **signal, "id": incident_id, "status": "pending",
+            "history": [{"action": "created", "status": "pending", "created_at": timestamp()}],
             "first_seen_at": signal["captured_at"], "last_seen_at": signal["captured_at"],
             "before_frame_id": frame_id, "observation_frame_ids": [frame_id], "observation_count": 1,
         }

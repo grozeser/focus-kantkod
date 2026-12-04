@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .domain import CATEGORIES, CITY_TIME, CLASSES, category, city_time
+from .domain import CATEGORIES, CITY_TIME, CLASSES, category, city_time, elapsed_hms
 from .report import fill_options
 
 
@@ -302,12 +302,10 @@ class Mailbox(QWidget):
             self.clock.clear()
             return
         now = city_time(row["finished_at"] or row["completed_at"]) or datetime.now(CITY_TIME)
-        elapsed = max(0, int((now - sent).total_seconds()))
-        summary = f"С отправки {elapsed // 3600:02}:{elapsed // 60 % 60:02}:{elapsed % 60:02}"
+        summary = f"С отправки {elapsed_hms(now - sent)}"
         if deadline := city_time(row["deadline"]):
-            remaining = int((deadline - now).total_seconds())
-            summary += f" · До {deadline:%d.%m %H:%M}" + (" · Просрочено" if remaining < 0 else
-                        f" · Осталось {remaining // 3600:02}:{remaining // 60 % 60:02}:{remaining % 60:02}")
+            summary += f" · До {deadline:%d.%m %H:%M}" + (" · Просрочено" if now > deadline else
+                        f" · Осталось {elapsed_hms(deadline - now)}")
         else:
             summary += " · Срок уточняется"
         self.clock.setText(summary)

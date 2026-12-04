@@ -17,7 +17,7 @@ from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 from .domain import (
     ACTIONS, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLASSES, CLOSED, DISPATCH_STATES,
-    PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, priority,
+    PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, elapsed_hms, incident_clock, priority,
 )
 from .mailbox import Mailbox
 from .report import HotspotReport, fill_options
@@ -197,9 +197,9 @@ class FocusWindow(QMainWindow):
             self.queue_timer.timeout.connect(self.refresh_monitor)
         self.queue_timer.start(self.settings_panel.refresh.value() * 1000)
         self.settings_panel.refresh_changed.connect(self.set_refresh_interval)
-        self.dispatch_timer = QTimer(self)
-        self.dispatch_timer.timeout.connect(self.update_dispatch_clock)
-        self.dispatch_timer.start(1000)
+        self.detail_timer = QTimer(self)
+        self.detail_timer.setInterval(1000)
+        self.detail_timer.timeout.connect(self.update_incident_clocks)
 
     def build(self, maps_key, profile):
         content = FocusBackdrop()
@@ -431,9 +431,15 @@ class FocusWindow(QMainWindow):
         decision_panel = QFrame(objectName="decisionPanel")
         decision_layout = QVBoxLayout(decision_panel)
         decision_layout.setContentsMargins(10, 9, 13, 8)
+        decision_header = QHBoxLayout()
+        self.incident_clock_label = text_label("", "decisionTitle")
+        self.incident_clock_label.setAccessibleName("Время с регистрации инцидента")
+        self.incident_clock_label.setToolTip("Время карточки в «Фокусе». Сроки внешней службы учитываются отдельно.")
+        decision_header.addWidget(self.incident_clock_label, 1)
         decision_title = text_label("История решений", "decisionTitle")
         decision_title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        decision_layout.addWidget(decision_title)
+        decision_header.addWidget(decision_title)
+        decision_layout.addLayout(decision_header)
         self.history = QPlainTextEdit(readOnly=True, objectName="decisionHistory")
         self.history.setAccessibleName("История решений")
         self.history.setMaximumBlockCount(100)
@@ -695,6 +701,8 @@ class FocusWindow(QMainWindow):
         self.action.clear()
         self.apply_action.setEnabled(False)
         self.current_incident = None
+        self.detail_timer.stop()
+        self.incident_clock_label.clear()
         self.detail_title.setText("Загрузка карточки…" if self.current_id else "Выберите инцидент")
         self.detail_info.clear()
         self.dispatch_info.clear()
@@ -716,6 +724,10 @@ class FocusWindow(QMainWindow):
         status = incident.get("status")
         dispatch = incident.get("dispatch") or {}
         phase = dispatch.get("phase")
+        if status in CLOSED:
+            self.detail_timer.stop()
+        else:
+            self.detail_timer.start()
         self.detail_title.setText(CLASSES.get(incident.get("class_id"), "Инцидент"))
         info = [
             DISPATCH_STATES.get(phase) or STATUSES.get(status, "Статус не указан"),
@@ -724,9 +736,9 @@ class FocusWindow(QMainWindow):
             "Последнее наблюдение " + display_time(incident.get("last_seen_at")),
         ]
         if incident.get("assigned_to"):
-            info.append("Передано в " + str(incident["assigned_to"]))
+            info.append("Назначено в «Фокусе» — " + str(incident["assigned_to"]))
         self.detail_info.setText(" · ".join(info))
-        self.update_dispatch_clock()
+        self.update_incident_clocks()
         self.frame_info.setText(str(incident.get("description") or ""))
         self.history.setPlainText("\n".join(
             f'{display_time(entry.get("created_at"))}  {ACTIONS.get(entry.get("action"), "Решение")}  '
@@ -774,9 +786,12 @@ class FocusWindow(QMainWindow):
         self.evidence.blockSignals(False)
         self.load_evidence()
 
-    def update_dispatch_clock(self):
-        dispatch = (self.current_incident or {}).get("dispatch") or {}
-        now = city_time(dispatch.get("completed_at")) or datetime.now(CITY_TIME)
+    def update_incident_clocks(self):
+        if self.current_incident is None:
+            return
+        current_time = datetime.now(CITY_TIME)
+        self.incident_clock_label.setText(incident_clock(self.current_incident, current_time))
+        dispatch = self.current_incident.get("dispatch") or {}
         lines = []
         for delivery in dispatch.get("deliveries", []):
             sent_at = city_time(delivery.get("sent_at"))
@@ -784,14 +799,13 @@ class FocusWindow(QMainWindow):
             if sent_at is None:
                 state = "Повторная отправка" if delivery["retrying"] else "Ожидает отправки"
             else:
-                elapsed = max(0, int((now - sent_at).total_seconds()))
-                state = f"С отправки {elapsed // 3600:02}:{elapsed // 60 % 60:02}:{elapsed % 60:02}"
+                end = city_time(delivery.get("finished_at") or dispatch.get("completed_at"))
+                now = end or current_time
+                state = f"С отправки {elapsed_hms(now - sent_at)}"
                 if deadline is None:
                     state += " · Срок уточняется"
-                elif not dispatch.get("completed_at"):
-                    remaining = int((deadline - now).total_seconds())
-                    state += (" · Просрочено" if remaining < 0 else
-                              f" · Осталось {remaining // 3600:02}:{remaining // 60 % 60:02}:{remaining % 60:02}")
+                elif not end:
+                    state += (" · Просрочено" if now > deadline else f" · Осталось {elapsed_hms(deadline - now)}")
             lines.append(f'{delivery["service"]} · {state}')
         if dispatch.get("note"):
             lines.append(dispatch["note"])

@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from desktop.api import RemoteApi
 from desktop.demo import DemoApi
-from desktop.domain import CITY_TIME, hotspot_rows, priority, same_observation
+from desktop.domain import CITY_TIME, hotspot_rows, incident_clock, priority, same_observation
 from desktop.monitoring import Monitoring
 from desktop.window import FocusWindow, FramePreview, ROLE, display_time
 from desktop.yandex_map import ROOT, YandexMap
@@ -74,6 +74,26 @@ class DesktopTests(unittest.TestCase):
     def test_api_never_uses_a_proxy_for_local_credentials(self):
         api = RemoteApi("http://127.0.0.1:8765", "test-token")
         self.assertEqual(api.network.proxy().type(), QNetworkProxy.ProxyType.NoProxy)
+
+    def test_incident_clock_uses_registration_and_stops_at_terminal_event(self):
+        now = datetime.fromisoformat("2026-12-04T10:03:00+00:00")
+        incident = {
+            "status": "assigned",
+            "first_seen_at": "2026-12-03T08:00:00+00:00",
+            "history": [
+                {"action": "created", "at": "2026-12-04T10:00:00+00:00"},
+                {"action": "assign", "at": "2026-12-04T10:01:00+00:00"},
+            ],
+        }
+        self.assertEqual(incident_clock(incident, now), "С регистрации · 00:03:00")
+        for state, action, label in (("closed", "close", "До закрытия"), ("rejected", "reject", "До отклонения")):
+            terminal = {
+                **incident, "status": state,
+                "history": [*incident["history"], {"action": action, "created_at": "2026-12-04T10:02:00+00:00"}],
+            }
+            self.assertEqual(incident_clock(terminal, now), f"{label} · 00:02:00")
+        self.assertEqual(incident_clock({**incident, "status": "closed"}, now), "Время завершения не зафиксировано")
+        self.assertEqual(incident_clock({**incident, "history": []}, now), "С первого наблюдения · 26:03:00")
 
     def test_queue_features_only_one_filter_and_keeps_release_navigation(self):
         window = FocusWindow(self.demo, "", demo=False)
@@ -335,6 +355,8 @@ class DesktopTests(unittest.TestCase):
         wait_until(lambda: any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         self.assertEqual(window.queue.count(), 1)
         self.assertEqual(window.current_id, incident_id)
+        self.assertTrue(window.incident_clock_timer.isActive())
+        self.assertTrue(window.incident_clock_label.text().startswith("С регистрации · "))
         self.assertTrue(any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         window.choose_after()
         wait_until(lambda: window.evidence.currentText() == "После работ")
