@@ -3,9 +3,11 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from .api import RemoteApi
+from .theme import BRAND
 from .window import FocusWindow
 from .yandex_map import YandexMap
 
@@ -14,6 +16,7 @@ def main(*, map_runtime_check=False):
     app = QApplication(sys.argv[:1])
     app.setOrganizationName("FocusKaliningrad")
     app.setApplicationName("Focus")
+    app.setWindowIcon(QIcon(str(BRAND)))
     if map_runtime_check:
         panel = YandexMap("")
         panel.create_view()

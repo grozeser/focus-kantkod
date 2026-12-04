@@ -961,7 +961,7 @@ components:
         app_version:
           type: string
           title: App Version
-          default: 0.3.1
+          default: 0.3.2
         api_version:
           type: string
           title: Api Version

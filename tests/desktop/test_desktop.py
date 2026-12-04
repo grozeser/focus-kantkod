@@ -75,6 +75,22 @@ class DesktopTests(unittest.TestCase):
         api = RemoteApi("http://127.0.0.1:8765", "test-token")
         self.assertEqual(api.network.proxy().type(), QNetworkProxy.ProxyType.NoProxy)
 
+    def test_queue_features_only_one_filter_and_keeps_release_navigation(self):
+        window = FocusWindow(self.demo, "", demo=False)
+        self.addCleanup(window.close)
+        filters = (window.filter_group, window.filter_class, window.filter_priority,
+                   window.filter_status, window.filter_camera)
+        self.assertEqual([box for box in filters if box.property("featured")], [window.filter_group])
+        for active in filters:
+            active.engaged.emit()
+            self.assertEqual([box for box in filters if box.property("featured")], [active])
+        crossing_tab = window.tabs.indexOf(window.crossing_report)
+        self.assertFalse(window.navigation.button(crossing_tab).icon().isNull())
+        window.navigation.button(crossing_tab).click()
+        self.assertIs(window.tabs.currentWidget(), window.crossing_report)
+        window.open_settings()
+        self.assertEqual(window.navigation.checkedId(), window.tabs.indexOf(window.settings_panel))
+
     def test_monitor_discards_frame_when_its_review_or_camera_is_no_longer_selected(self):
         api, decode = Mock(), Mock()
         preview = FramePreview()

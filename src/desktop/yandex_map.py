@@ -163,6 +163,7 @@ class YandexMap(QWidget):
             "/map": ("text/html", (ASSETS / "yandex.html").read_bytes()),
             "/map.css": ("text/css", (ASSETS / "yandex.css").read_bytes()),
             "/map.js": ("text/javascript", (ASSETS / "yandex.js").read_bytes()),
+            "/montserrat.ttf": ("font/ttf", (ASSETS / "Montserrat.ttf").read_bytes()),
         }
 
         class Handler(BaseHTTPRequestHandler):
@@ -178,7 +179,7 @@ class YandexMap(QWidget):
                     return
                 mime, body = files[handler.path]
                 handler.send_response(200)
-                handler.send_header("Content-Type", f"{mime}; charset=utf-8")
+                handler.send_header("Content-Type", f"{mime}; charset=utf-8" if mime.startswith("text/") else mime)
                 handler.send_header("Content-Length", str(len(body)))
                 handler.send_header("X-Content-Type-Options", "nosniff")
                 handler.send_header("Cache-Control", "no-store")
@@ -192,7 +193,7 @@ class YandexMap(QWidget):
                     "img-src data: blob: https://api-maps.yandex.ru https://*.api-maps.yandex.ru "
                     "https://*.maps.yandex.net https://yastatic.net; "
                     "connect-src https://api-maps.yandex.ru https://*.api-maps.yandex.ru https://*.maps.yandex.net; "
-                    "font-src data: https://yastatic.net; "
+                    "font-src 'self' data: https://yastatic.net; "
                     "worker-src data: blob: https://api-maps.yandex.ru https://*.api-maps.yandex.ru https://yastatic.net; "
                     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
                 )

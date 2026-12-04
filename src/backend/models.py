@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, model_validator
 
 API_VERSION = "0.2.0"
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 SCHEMA_VERSION = 2
 Interval = Annotated[int, Field(ge=1, le=3600)]
 Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]

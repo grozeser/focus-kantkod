@@ -3,12 +3,13 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
 
-from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QFont, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QBoxLayout, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMainWindow, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTabWidget, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
@@ -21,35 +22,13 @@ from .domain import (
 from .report import HotspotReport, fill_options
 from .monitoring import Monitoring
 from .settings import SettingsPanel
+from .theme import BRAND, DARK, LIGHT, STYLE, WORDMARK, FocusBackdrop, icon, load_font
 from .yandex_map import YandexMap
 
 
 ROLE = Qt.ItemDataRole.UserRole
 
-STYLE = """
-QWidget { background: #10191e; color: #e8f0ee; font: 10pt "Segoe UI"; }
-QWidget#header, QFrame#workspace { background: #172329; }
-QLabel { background: transparent; }
-QLabel#brand { font-size: 25pt; font-weight: 750; color: #f0f8f3; }
-QLabel#heading { font-size: 15pt; font-weight: 650; }
-QLabel#muted { color: #abc0bc; }
-QFrame#urgent { background: #522a25; border: 1px solid #ee9e88; border-radius: 6px; }
-QLabel#urgentText { color: #ffe0d7; font-weight: 700; }
-QPushButton, QComboBox { background: #25353d; color: #ecf4f1; border: 1px solid #40565a;
-    border-radius: 6px; padding: 6px 11px; min-height: 22px; }
-QPushButton:hover { background: #32474f; }
-QPushButton:focus, QComboBox:focus, QListWidget:focus, QPlainTextEdit:focus { border-color: #80dbc2; }
-QPushButton:disabled { color: #9caaa8; background: #202c32; border-color: #314146; }
-QPushButton#primary { background: #8cdbc3; color: #102b27; font-weight: 700; border-color: #8cdbc3; }
-QPushButton#primary:hover { background: #a9ead5; }
-QTabBar::tab { background: #1c2b31; color: #b7cac6; padding: 10px 22px; }
-QTabBar::tab:selected { background: #2b3f44; color: #e8f8f2; border-bottom: 2px solid #8cdbc3; }
-QTabWidget::pane { border: 1px solid #304248; }
-QListWidget, QPlainTextEdit, QGraphicsView { background: #142127; border: 1px solid #35494d; border-radius: 6px; }
-QListWidget::item { padding: 10px 8px; border-bottom: 1px solid #27383f; }
-QListWidget::item:selected { background: #2a514c; color: #fff; }
-QSplitter::handle { background: #293d45; width: 3px; }
-"""
+CONNECTING = "Подключение к локальному API…"
 
 
 def text_label(text="", style=""):
@@ -78,6 +57,42 @@ def coordinates(item):
     except (TypeError, ValueError, KeyError):
         return None
     return [lon, lat] if isfinite(lon) and isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90 else None
+
+
+class QueueFilter(QComboBox):
+    engaged = Signal()
+
+    def focusInEvent(self, event):
+        if event.reason() != Qt.FocusReason.ActiveWindowFocusReason:
+            self.engaged.emit()
+        super().focusInEvent(event)
+
+    def showPopup(self):
+        self.engaged.emit()
+        super().showPopup()
+
+    def mousePressEvent(self, event):
+        # The label is the click target while the drop-down button is hidden.
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.showPopup()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class IncidentToolbar(QWidget):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        direction = (QBoxLayout.Direction.LeftToRight if event.size().width() >= 690
+                     else QBoxLayout.Direction.TopToBottom)
+        self.layout().setDirection(direction)
 
 
 class FramePreview(QGraphicsView):
@@ -113,7 +128,7 @@ class FramePreview(QGraphicsView):
             pen = QPen(color, 2)
             pen.setCosmetic(True)
             scene.addRect(QRectF(left, top, right - left, bottom - top), pen)
-            title = scene.addSimpleText(CLASSES.get(finding.get("class_id"), "Объект"), QFont("Segoe UI", 13))
+            title = scene.addSimpleText(CLASSES.get(finding.get("class_id"), "Объект"), QFont("Montserrat", 13))
             title.setBrush(QColor("#071b16"))
             width, height = title.boundingRect().width(), title.boundingRect().height()
             x = max(0, min(left, pixmap.width() - width - 8))
@@ -159,9 +174,11 @@ class FocusWindow(QMainWindow):
         self.active_path = None
         self.map_opened = False
         self.backend_status = None
+        load_font()
         self.setWindowTitle("Фокус · Рабочее место оператора")
-        self.resize(1240, 800)
-        self.setMinimumSize(760, 550)
+        self.setWindowIcon(QIcon(str(BRAND)))
+        self.resize(1400, 800)
+        self.setMinimumSize(900, 600)
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.build(maps_key, profile)
@@ -178,18 +195,25 @@ class FocusWindow(QMainWindow):
         self.settings_panel.refresh_changed.connect(self.set_refresh_interval)
 
     def build(self, maps_key, profile):
-        content = QWidget()
+        content = FocusBackdrop()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(12)
         header = QWidget(objectName="header")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(16, 8, 16, 8)
-        header_layout.addWidget(text_label("Фокус", "brand"))
-        header_layout.addWidget(text_label("Рабочее место оператора · Калининград", "muted"))
-        header_layout.addStretch()
-        self.health = text_label("Подключаемся…", "muted")
-        header_layout.addWidget(self.health)
+        header_layout.setContentsMargins(20, 10, 22, 10)
+        brand = QLabel()
+        brand.setAccessibleName("Фокус")
+        logo = QPixmap(str(WORDMARK)).scaled(94, 46, Qt.AspectRatioMode.KeepAspectRatio,
+                                            Qt.TransformationMode.SmoothTransformation)
+        brand.setPixmap(logo)
+        header_layout.addWidget(brand)
+        header_layout.addSpacing(24)
+        header_layout.addWidget(text_label("Рабочее место оператора · Калининград", "branding"), 1)
+        self.health = text_label("Подключаемся…", "health")
+        self.health.setMaximumWidth(420)
+        self.health.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addWidget(self.health, 1)
         layout.addWidget(header)
         self.alert = QFrame(objectName="urgent")
         alert_layout = QHBoxLayout(self.alert)
@@ -204,6 +228,7 @@ class FocusWindow(QMainWindow):
         self.alert.hide()
         layout.addWidget(self.alert)
         self.tabs = QTabWidget()
+        self.tabs.tabBar().hide()
         self.tabs.addTab(self.build_queue(), "Инциденты")
         self.tabs.addTab(self.build_import(), "Кадры")
         self.map_panel = YandexMap(maps_key, self)
@@ -217,20 +242,77 @@ class FocusWindow(QMainWindow):
             self.tabs.addTab(self.monitor, "Камеры и проверка")
         self.settings_panel = SettingsPanel(profile)
         self.tabs.addTab(self.settings_panel, "Настройки")
+        for panel in (self.map_panel, self.report, self.crossing_report, self.settings_panel):
+            panel.setObjectName("workspace")
+        if not self.demo:
+            self.monitor.setObjectName("workspace")
         self.map_panel.set_online_enabled(self.settings_panel.online_map.isChecked())
         self.settings_panel.map_changed.connect(self.map_panel.set_online_enabled)
         QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
         QShortcut(QKeySequence(QKeySequence.StandardKey.HelpContents), self, self.open_help)
         self.tabs.currentChanged.connect(self.open_tab)
         self.map_panel.selected.connect(self.select_on_map)
-        layout.addWidget(self.tabs, 1)
+        body = QHBoxLayout()
+        body.setSpacing(9)
+        body.addWidget(self.build_navigation())
+        body.addWidget(self.tabs, 1)
+        layout.addLayout(body, 1)
         self.notice = text_label(
-            "Деморежим · синтетические кадры и тестовые ответы" if self.demo else "Подключение к локальному API",
+            "Деморежим · синтетические кадры и тестовые ответы" if self.demo else CONNECTING,
             "muted",
         )
         self.notice.setAccessibleName("Состояние операций")
         layout.addWidget(self.notice)
         self.setCentralWidget(content)
+
+    def build_navigation(self):
+        rail = QWidget(objectName="navigationContent")
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(0, 0, 4, 0)
+        layout.setSpacing(5)
+        sections = {
+            "Инциденты": ("Инциденты", "list-checks"),
+            "Кадры": ("Кадры", "images"),
+            "Карта": ("Карта", "map"),
+            "Проблемные места": ("Проблемные\nместа", "map-pin"),
+            "Переходы за месяц": ("Переходы\nза месяц", "crossings"),
+            "Камеры и проверка": ("Камеры\nи проверка", "video"),
+            "Настройки": ("Настройки", "settings"),
+        }
+        self.navigation = QButtonGroup(rail)
+        for index in range(self.tabs.count()):
+            name = self.tabs.tabText(index)
+            caption, glyph = sections[name]
+            button = QToolButton(objectName="navigation")
+            button.setText(caption)
+            button.setAccessibleName(name)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIconSize(QSize(22, 22))
+            button.setIcon(icon(glyph))
+            button.setCheckable(True)
+            button.setMinimumHeight(68)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.toggled.connect(lambda checked, control=button, name=glyph: control.setIcon(
+                icon(name, DARK if checked else LIGHT)))
+            self.navigation.addButton(button, index)
+            layout.addWidget(button)
+        layout.addStretch()
+        self.navigation.idClicked.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self.sync_navigation)
+        self.navigation.button(self.tabs.currentIndex()).setChecked(True)
+        scroll = QScrollArea(objectName="navigationRail")
+        scroll.setAccessibleName("Разделы приложения")
+        scroll.setFixedWidth(140)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setObjectName("navigationViewport")
+        scroll.setWidget(rail)
+        rail.setAutoFillBackground(False)
+        return scroll
+
+    def sync_navigation(self, index):
+        if button := self.navigation.button(index):
+            button.setChecked(True)
 
     def set_refresh_interval(self, seconds):
         self.queue_timer.setInterval(seconds * 1000)
@@ -244,11 +326,17 @@ class FocusWindow(QMainWindow):
 
     def build_queue(self):
         pane = QSplitter()
+        pane.setHandleWidth(9)
         left, right = QFrame(objectName="workspace"), QFrame(objectName="workspace")
         left_layout, right_layout = QVBoxLayout(left), QVBoxLayout(right)
-        left_layout.addWidget(text_label("Очередь инцидентов", "heading"))
-        self.filter_group, self.filter_class = QComboBox(), QComboBox()
-        self.filter_status, self.filter_camera, self.filter_priority = QComboBox(), QComboBox(), QComboBox()
+        left_layout.setContentsMargins(14, 14, 14, 12)
+        right_layout.setContentsMargins(14, 14, 14, 12)
+        left_layout.setSpacing(4)
+        right_layout.setSpacing(5)
+        left_layout.addWidget(text_label("Очередь инцидентов", "queueHeading"))
+        self.filter_group, self.filter_class = QueueFilter(), QueueFilter()
+        self.filter_status, self.filter_camera, self.filter_priority = QueueFilter(), QueueFilter(), QueueFilter()
+        self.featured_filter = None
         for box, label, values in [
             (self.filter_group, "Все категории", CATEGORIES),
             (self.filter_class, "Все типы", CLASSES),
@@ -256,42 +344,56 @@ class FocusWindow(QMainWindow):
             (self.filter_status, "Все статусы", STATUSES),
             (self.filter_camera, "Все камеры", {}),
         ]:
+            box.setObjectName("queueFilter")
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            box.setMinimumContentsLength(15)
             box.setAccessibleName(label)
             box.addItem(label, "")
             for key, name in values.items():
                 box.addItem(name, key)
             box.currentIndexChanged.connect(self.filter_incident_types if box == self.filter_group else self.render_incidents)
+            box.engaged.connect(lambda control=box: self.feature_filter(control))
             left_layout.addWidget(box)
-        work_filter = QPushButton("В работе")
+        self.feature_filter(self.filter_group)
+        work_filter = QPushButton("В работе", objectName="inProgress")
         work_filter.clicked.connect(self.open_in_progress)
         left_layout.addWidget(work_filter)
-        self.queue = QListWidget()
+        self.queue = QListWidget(objectName="incidentQueue")
         self.queue.setAccessibleName("Очередь инцидентов")
         self.queue.setWordWrap(True)
         self.queue.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.queue.currentItemChanged.connect(self.open_incident)
         left_layout.addWidget(self.queue, 1)
-        reload_button = QPushButton("Обновить")
+        reload_button = QPushButton("Обновить", objectName="primary")
+        reload_button.setIcon(icon("refresh-cw", DARK))
         reload_button.clicked.connect(self.refresh_data)
         left_layout.addWidget(reload_button)
         if self.demo:
             scenario = QPushButton("Демосценарий · срочный сигнал")
             scenario.clicked.connect(self.play_scenario)
             left_layout.addWidget(scenario)
-        self.detail_title = text_label("Выберите инцидент", "heading")
+        self.detail_title = text_label("Выберите инцидент", "detailHeading")
         self.detail_info = text_label("", "muted")
         right_layout.addWidget(self.detail_title)
         right_layout.addWidget(self.detail_info)
         self.priority_info = text_label("", "muted")
         right_layout.addWidget(self.priority_info)
         self.detail_preview = FramePreview()
+        self.detail_preview.setMinimumHeight(82)
         right_layout.addWidget(self.detail_preview, 2)
         self.frame_info = text_label("", "muted")
         right_layout.addWidget(self.frame_info)
+        toolbar = IncidentToolbar()
+        row = QBoxLayout(QBoxLayout.Direction.TopToBottom, toolbar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
         buttons = QHBoxLayout()
+        buttons.setSpacing(6)
         self.evidence = QComboBox()
         self.evidence.setAccessibleName("Кадры в карточке")
         self.evidence.currentIndexChanged.connect(self.load_evidence)
+        self.evidence.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.evidence.setMinimumContentsLength(5)
         buttons.addWidget(self.evidence, 1)
         fit = QPushButton("Вписать кадр")
         fit.clicked.connect(self.detail_preview.fit_frame)
@@ -300,27 +402,49 @@ class FocusWindow(QMainWindow):
         self.attach_after.setEnabled(False)
         self.attach_after.clicked.connect(self.choose_after)
         buttons.addWidget(self.attach_after)
-        right_layout.addLayout(buttons)
+        row.addLayout(buttons, 5)
         actions = QHBoxLayout()
+        actions.setSpacing(6)
         self.action = QComboBox()
         self.action.setAccessibleName("Действие с инцидентом")
+        self.action.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.action.setMinimumContentsLength(9)
         actions.addWidget(self.action, 1)
         self.apply_action = QPushButton("Применить", objectName="primary")
         self.apply_action.setEnabled(False)
         self.apply_action.clicked.connect(self.change_incident)
         actions.addWidget(self.apply_action)
-        right_layout.addLayout(actions)
-        right_layout.addWidget(text_label("История решений", "muted"))
-        self.history = QPlainTextEdit(readOnly=True)
+        row.addLayout(actions, 3)
+        right_layout.addWidget(toolbar)
+        decision_panel = QFrame(objectName="decisionPanel")
+        decision_layout = QVBoxLayout(decision_panel)
+        decision_layout.setContentsMargins(10, 9, 13, 8)
+        decision_title = text_label("История решений", "decisionTitle")
+        decision_title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        decision_layout.addWidget(decision_title)
+        self.history = QPlainTextEdit(readOnly=True, objectName="decisionHistory")
         self.history.setAccessibleName("История решений")
         self.history.setMaximumBlockCount(100)
-        self.history.setMaximumHeight(105)
-        right_layout.addWidget(self.history)
+        self.history.setMinimumHeight(42)
+        decision_layout.addWidget(self.history, 1)
+        right_layout.addWidget(decision_panel, 1)
         pane.addWidget(left)
         pane.addWidget(right)
         pane.setChildrenCollapsible(False)
-        pane.setSizes([325, 845])
+        pane.setSizes([255, 850])
         return pane
+
+    def feature_filter(self, control):
+        previous = self.featured_filter
+        if previous is control:
+            return
+        self.featured_filter = control
+        for box in (previous, control):
+            if box is not None:
+                box.setProperty("featured", box is control)
+                box.style().unpolish(box)
+                box.style().polish(box)
+                box.update()
 
     def build_import(self):
         pane = QSplitter()
@@ -383,6 +507,8 @@ class FocusWindow(QMainWindow):
                 "unavailable": "Модель недоступна",
             }.get(result.get("status"), "Проверка модели")
         self.health.setText(message)
+        if self.notice.text() == CONNECTING and not error and isinstance(result, dict):
+            self.notice.setText("Локальный сервер подключён")
         if previous not in (None, "ready") and state == "ready":
             self.refresh_data()
 
@@ -536,13 +662,15 @@ class FocusWindow(QMainWindow):
         self.action.clear()
         self.apply_action.setEnabled(False)
         self.current_incident = None
-        self.detail_title.setText("Загрузка карточки…" if self.current_id else "Нет инцидентов по выбранным фильтрам")
+        self.detail_title.setText("Загрузка карточки…" if self.current_id else "Выберите инцидент")
         self.detail_info.clear()
         self.priority_info.clear()
         self.frame_info.clear()
         if self.current_id:
             route = "/incidents/" + endpoint_id(self.current_id)
             self.api.request("GET", route, lambda data, error: self.show_incident(revision, data, error))
+        elif not self.queue.count() and self.incidents:
+            self.detail_info.setText("Нет инцидентов по выбранным фильтрам")
 
     def show_incident(self, revision, incident, error):
         if revision != self.detail_revision:

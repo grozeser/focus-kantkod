@@ -28,6 +28,9 @@ DefaultDirName={localappdata}\Programs\Focus
 #endif
 
 AppVersion={#AppVersion}
+#ifdef BrandIcon
+SetupIconFile={#BrandIcon}
+#endif
 CreateUninstallRegKey=RegisterInstall
 DefaultGroupName=Focus
 PrivilegesRequired=lowest

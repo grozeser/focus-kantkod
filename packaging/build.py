@@ -20,6 +20,7 @@ def build(args):
     iscc = args.iscc.resolve(strict=True)
     spec = work / "spec"
     frozen = work / "frozen"
+    brand_icon = ROOT / "src" / "desktop" / "assets" / "focus.ico"
     for folder in (out, spec, frozen):
         folder.mkdir(parents=True, exist_ok=True)
     command = [
@@ -40,7 +41,7 @@ def build(args):
         )
         command.extend(["--hidden-import", desktop, "--hidden-import", adapter])
         if not args.vision_preview:
-            command.extend(["--add-data", f"{ROOT / 'src/desktop/assets'}:src/desktop/assets"])
+            command.extend(["--icon", str(brand_icon), "--add-data", f"{ROOT / 'src/desktop/assets'}:src/desktop/assets"])
         if (ROOT / "assets" / "maps").is_dir():
             command.extend(["--add-data", f"{ROOT / 'assets/maps'}:assets/maps"])
     subprocess.run([*command, "src/launcher/__main__.py"], cwd=ROOT, check=True)
@@ -68,6 +69,8 @@ def build(args):
         defines.append("/DVisionPreviewBuild")
     elif args.workstation_preview:
         defines.append("/DWorkstationPreviewBuild")
+    if not args.probe and not args.vision_preview:
+        defines.append(f"/DBrandIcon={brand_icon}")
     subprocess.run([str(iscc), *defines, str(ROOT / "packaging" / "focus.iss")], cwd=ROOT, check=True)
     setup = out / "Setup.exe"
     with setup.open("rb") as source:
