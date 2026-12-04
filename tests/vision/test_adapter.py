@@ -20,6 +20,13 @@ class VisionAdapterTest(unittest.TestCase):
             "FOCUS_LLAMA_URL": "http://127.0.0.1:8080", "FOCUS_LLAMA_TOKEN": "fixture",
         }))
 
+    def test_duplicate_findings_from_one_zone_are_reported_once(self):
+        finding = {"class_id": "overflowing_container", "bbox_xyxy": [100, 100, 500, 500],
+                   "state": "detected", "evidence": "Отходы выступают за край контейнера."}
+        reply = adapter.ModelResponse.model_validate({"findings": [finding, finding], "warnings": []})
+        with patch.object(adapter, "ask_engine", return_value=reply):
+            self.assertEqual(len(adapter.analyze(self.image, {})["findings"]), 1)
+
     def test_remaps_boxes_and_keeps_findings_in_mixed_visibility(self):
         visible = adapter.ModelResponse.model_validate({"findings": [{
             "class_id": "flooding", "state": "detected", "evidence": "На дороге вода",

@@ -289,7 +289,8 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
             ):
                 item["state"] = "uncertain"
                 item["evidence"] = ("Модель не описала видимое скопление воды. " + finding.evidence)[:1000]
-            findings.append(item)
+            if item not in findings:
+                findings.append(item)
         for warning in result.warnings:
             box = warning.bbox_xyxy
             item = warning.model_dump()

@@ -108,11 +108,12 @@ async def work_queue(store, runtime, camera_agents, weather_points, scheduled_ca
             zones = json.loads(frame["zones"] or "{}")
             if frame["automatic"] and captured and (camera := scheduled_cameras.get(frame["camera_id"])):
                 try:
-                    boosted = bool(scopes.get("recent_precipitation")) and await asyncio.to_thread(
-                        weather.recent_precipitation, location, captured, 5,
-                    )
-                    chosen = await asyncio.to_thread(scheduler.choose, camera, image_path, captured,
-                                                     boosted)
+                    boosted = False
+                    if "flooding" in camera.scheduled_agents and location and not runtime.mock:
+                        boosted = await asyncio.to_thread(
+                            weather.recent_precipitation, location, captured, 5, include_forecast=True,
+                        )
+                    chosen = await asyncio.to_thread(scheduler.choose, camera, image_path, captured, boosted)
                 except VisionAnalysisError as exc:
                     raise AnalysisError(exc.code) from exc
                 if not chosen:

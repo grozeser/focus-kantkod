@@ -32,6 +32,18 @@ class WeatherHintTest(unittest.TestCase):
             self.assertFalse(hints.recent_precipitation(point, captured))
         fetch.assert_called_once()
 
+    def test_forecast_boosts_only_fresh_frames_and_stays_out_of_the_past_hint(self):
+        now = datetime.now(timezone.utc)
+        point = Geo(latitude=54.71, longitude=20.51)
+        for captured, expected in ((now, True), (now - timedelta(hours=4), False)):
+            future = captured.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+            hints = WeatherHints()
+            with patch.object(hints, "fetch", return_value={int(future.timestamp()): 5.0}):
+                self.assertFalse(hints.recent_precipitation(point, captured.isoformat()))
+                self.assertEqual(
+                    hints.recent_precipitation(point, captured.isoformat(), 5, include_forecast=True), expected
+                )
+
     def test_exif_time_requires_an_offset_and_is_converted_to_utc(self):
         with TemporaryDirectory() as scratch:
             path = Path(scratch) / "frame.jpg"

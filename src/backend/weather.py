@@ -33,7 +33,7 @@ class WeatherHints:
     def __init__(self):
         self.cache = {}
 
-    def recent_precipitation(self, location, timestamp, minimum_mm=0):
+    def recent_precipitation(self, location, timestamp, minimum_mm=0, *, include_forecast=False):
         try:
             captured = datetime.fromisoformat(timestamp)
             if captured.tzinfo is None:
@@ -41,9 +41,10 @@ class WeatherHints:
         except (TypeError, ValueError):
             return False
         now = datetime.now(timezone.utc)
-        captured = captured.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
         if captured > now or captured.year < 1940:
             return False
+        fresh = now - captured <= timedelta(hours=2)
+        captured = captured.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
         point = round(location.latitude, 2), round(location.longitude, 2)
         key = point, captured.date()
         expires, samples = self.cache.get(key, (0, {}))
@@ -53,7 +54,12 @@ class WeatherHints:
                 self.cache.pop(next(iter(self.cache)))
             self.cache[key] = monotonic() + (900 if samples else 120), samples
         total = sum(samples.get(int((captured - timedelta(hours=offset)).timestamp()), 0) for offset in range(6))
-        return total > 0 and total >= minimum_mm
+        if total > 0 and total >= minimum_mm:
+            return True
+        if include_forecast and fresh:
+            future = sum(samples.get(int((captured + timedelta(hours=offset)).timestamp()), 0) for offset in range(1, 4))
+            return future > 0 and future >= minimum_mm
+        return False
 
     @staticmethod
     def fetch(point, day, today):
@@ -61,7 +67,8 @@ class WeatherHints:
                     else "https://archive-api.open-meteo.com/v1/archive")
         query = urlencode({"latitude": point[0], "longitude": point[1], "hourly": "precipitation",
                            "timezone": "GMT", "timeformat": "unixtime",
-                           "start_date": day - timedelta(days=1), "end_date": day})
+                           "start_date": day - timedelta(days=1),
+                           "end_date": day + timedelta(days=1) if (today - day).days <= 1 else day})
         try:
             with build_opener(NoWeatherRedirect()).open(endpoint + "?" + query, timeout=2) as reply:
                 hourly = json.loads(reply.read(64_000))["hourly"]
