@@ -12,6 +12,14 @@ from .store import StoreError
 
 LOGGER = logging.getLogger(__name__)
 
+def valid_rtsp(source):
+    try:
+        parts = urlsplit(source)
+        _ = parts.port
+        return parts.scheme == "rtsp" and bool(parts.hostname) and not any(c.isspace() for c in source)
+    except ValueError:
+        return False
+
 
 class CaptureError(Exception):
     def __init__(self, code):
@@ -70,13 +78,7 @@ class CameraMonitor:
             if camera.rtsp_url is None:
                 continue
             source = camera.rtsp_url.get_secret_value()
-            try:
-                parts = urlsplit(source)
-                valid = parts.scheme == "rtsp" and bool(parts.hostname) and not any(c.isspace() for c in source)
-                _ = parts.port
-            except ValueError:
-                valid = False
-            if not valid:
+            if not valid_rtsp(source):
                 self.invalid_sources.add(camera.id)
                 self.sources.pop(camera.id, None)
                 continue
@@ -129,12 +131,10 @@ class CameraMonitor:
         return self.results[request_id]
 
     async def run(self):
-        if not self.sources:
-            return
         try:
             while True:
                 now = asyncio.get_running_loop().time()
-                for camera in self.store.cameras():
+                for camera in self.store.cameras() if self.sources else ():
                     camera_id = camera["id"]
                     if camera_id not in self.sources or camera_id in self.tasks:
                         continue

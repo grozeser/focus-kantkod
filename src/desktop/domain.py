@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from src.vision.agents import EVENT_AGENTS
+from src.vision.catalog import ACTIVE_FAMILIES
 
 
 CLASSES = {
@@ -22,13 +23,12 @@ CLASSES = {
     "unreadable_parking_sign": "Нечитаемый парковочный знак",
     "possible_serious_injury": "Человек, которому может требоваться помощь",
 }
+ACTIVE_CLASSES = {key: label for key, label in CLASSES.items() if key in ACTIVE_FAMILIES}
 
 CATEGORIES = {
-    "roads": "Дороги и инфраструктура",
-    "water": "Вода и коммунальные аварии",
-    "sanitation": "Отходы и благоустройство",
-    "emergency": "Чрезвычайные ситуации",
-    "lighting": "Наружное освещение",
+    "water": "Подтопления",
+    "ice": "Гололёд",
+    "storm": "Последствия шторма",
     "other": "Другое",
 }
 
@@ -47,6 +47,10 @@ CLASS_CATEGORIES = {
     "unreadable_parking_sign": "roads",
     "possible_serious_injury": "emergency",
 }
+CLASS_CATEGORIES.update({
+    "road_ice": "ice", "fallen_tree": "storm", "wind_damage": "storm",
+    "pole_damage": "storm", "hanging_wire": "storm",
+})
 
 SERVICE_BY_CLASS = {
     "open_manhole": "Владелец инженерной сети",
@@ -122,7 +126,8 @@ COORDINATES = (20.5073, 54.7105)
 
 
 def category(incident):
-    return CLASS_CATEGORIES.get(incident.get("class_id"), "other")
+    key = CLASS_CATEGORIES.get(incident.get("class_id"))
+    return key if key in CATEGORIES else "other"
 
 
 def priority(incident):

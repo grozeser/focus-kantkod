@@ -21,15 +21,15 @@ class VisionAdapterTest(unittest.TestCase):
         }))
 
     def test_duplicate_findings_from_one_zone_are_reported_once(self):
-        finding = {"class_id": "overflowing_container", "bbox_xyxy": [100, 100, 500, 500],
-                   "state": "detected", "evidence": "Отходы выступают за край контейнера."}
+        finding = {"class_id": "flooding", "scenario_id": "water_01", "bbox_xyxy": [100, 100, 500, 500],
+                   "state": "detected", "evidence": "Вода заняла полосу."}
         reply = adapter.ModelResponse.model_validate({"findings": [finding, finding], "warnings": []})
         with patch.object(adapter, "ask_engine", return_value=reply):
             self.assertEqual(len(adapter.analyze(self.image, {})["findings"]), 1)
 
     def test_remaps_boxes_and_keeps_findings_in_mixed_visibility(self):
         visible = adapter.ModelResponse.model_validate({"findings": [{
-            "class_id": "flooding", "state": "detected", "evidence": "На дороге вода",
+            "class_id": "flooding", "scenario_id": "water_01", "state": "detected", "evidence": "На дороге вода",
             "bbox_xyxy": [100, 200, 900, 600],
         }], "warnings": []})
         dark = adapter.ModelResponse.model_validate({"findings": [], "warnings": [{
@@ -48,10 +48,10 @@ class VisionAdapterTest(unittest.TestCase):
         frame.paste((12, 12, 12), (100, 0, 200, 100))
         frame.save(self.image)
         visible = adapter.ModelResponse.model_validate({"findings": [{
-            "class_id": "road_damage", "state": "detected", "evidence": "Повреждение покрытия",
+            "class_id": "road_ice", "scenario_id": "ice_01", "state": "detected", "evidence": "На полосе виден лёд",
             "bbox_xyxy": [100, 200, 900, 600],
         }], "warnings": []})
-        with patch.dict(os.environ, {"FOCUS_VISION_AGENTS": "road_damage"}):
+        with patch.dict(os.environ, {"FOCUS_VISION_AGENTS": "road_ice"}):
             with patch.object(adapter, "ask_engine", return_value=visible) as engine:
                 result = adapter.analyze(self.image, {"road": [0, 0, 100, 100], "sidewalk": [100, 0, 200, 100]})
         engine.assert_called_once()
@@ -87,7 +87,7 @@ class VisionAdapterTest(unittest.TestCase):
                 "class_id": "unknown", "state": "detected", "evidence": "fixture", "bbox_xyxy": [0, 0, 1, 1],
             }], "warnings": []}),
             json.dumps({"findings": [{
-                "class_id": "flooding", "state": "detected", "evidence": "fixture", "bbox_xyxy": [10, 0, 1, 1],
+                "class_id": "flooding", "scenario_id": "water_01", "state": "detected", "evidence": "fixture", "bbox_xyxy": [10, 0, 1, 1],
             }], "warnings": []}),
         ]
         for content in invalid:
@@ -114,7 +114,7 @@ class VisionAdapterTest(unittest.TestCase):
         self.assertEqual(sent.get_header("Authorization"), "Bearer fixture")
         self.assertEqual(json.loads(sent.data)["response_format"]["type"], "json_schema")
 
-    def test_dark_sharp_container_is_sent_and_inactive_zone_skips_model(self):
+    def test_removed_container_zone_skips_model(self):
         frame = Image.new("RGB", (200, 100), "#0e1114")
         frame.save(self.image)
         negative = adapter.ModelResponse(findings=[], warnings=[])
@@ -122,8 +122,7 @@ class VisionAdapterTest(unittest.TestCase):
         with patch.dict(os.environ, {"FOCUS_ZONE_AGENTS": json.dumps(scope)}):
             with patch.object(adapter, "ask_engine", return_value=negative) as engine:
                 adapter.analyze(self.image, {"bin": [0, 0, 100, 100], "road": [100, 0, 200, 100]})
-        engine.assert_called_once()
-        self.assertEqual(engine.call_args.kwargs["agents"], ("overflowing_container",))
+        engine.assert_not_called()
 
     def test_scoped_agent_limits_model_request(self):
         with patch.dict(os.environ, {"FOCUS_VISION_AGENTS": "flooding"}), patch.object(adapter, "build_opener") as opener:
@@ -134,28 +133,7 @@ class VisionAdapterTest(unittest.TestCase):
         sent = json.loads(request.call_args.args[0].data)
         schema = sent["response_format"]["json_schema"]["schema"]
         self.assertEqual(schema["$defs"]["Finding"]["properties"]["class_id"]["enum"], ["flooding"])
-        self.assertIn("standing water", sent["messages"][0]["content"][1]["text"])
-
-    def test_container_engine_request_accepts_specialized_schema(self):
-        for single in (False, True):
-            with self.subTest(single=single), patch.object(adapter, "build_opener") as opener:
-                request = opener.return_value.open
-                response = request.return_value.__enter__.return_value
-                response.read.return_value = json.dumps({
-                    "choices": [{"message": {"content": '{"findings":[],"warnings":[]}'}}],
-                }).encode()
-                with Image.open(self.image) as image:
-                    result = adapter.ask_engine(
-                        "http://127.0.0.1:8080/v1/chat/completions", image, 4,
-                        agents=("overflowing_container",), single_container=single,
-                    )
-                sent = json.loads(request.call_args.args[0].data)
-                schema = sent["response_format"]["json_schema"]["schema"]
-                self.assertEqual(
-                    schema["$defs"]["ContainerFinding"]["properties"]["class_id"]["const"],
-                    "overflowing_container",
-                )
-                self.assertEqual(result.findings, [])
+        self.assertIn("standing water", sent["messages"][0]["content"][1]["text"].lower())
 
     def test_precipitation_prioritizes_water_without_removing_agents(self):
         with patch.object(adapter, "build_opener") as opener:
@@ -166,11 +144,11 @@ class VisionAdapterTest(unittest.TestCase):
             }).encode()
             with Image.open(self.image) as image:
                 adapter.ask_engine("http://127.0.0.1:8080/v1/chat/completions", image, 4,
-                                   agents=("flooding", "open_manhole"), recent_precipitation=True)
+                                   agents=("flooding", "road_ice"), recent_precipitation=True)
         sent = json.loads(request.call_args.args[0].data)
-        self.assertIn("recent precipitation", sent["messages"][0]["content"][1]["text"])
+        self.assertIn("recent precipitation", sent["messages"][0]["content"][1]["text"].lower())
         schema = sent["response_format"]["json_schema"]["schema"]
-        self.assertEqual(schema["$defs"]["Finding"]["properties"]["class_id"]["enum"], ["flooding", "open_manhole"])
+        self.assertEqual(schema["$defs"]["Finding"]["properties"]["class_id"]["enum"], ["flooding", "road_ice"])
 
     def test_fast_and_detailed_modes_resize_the_model_input(self):
         Image.new("RGB", (2560, 1440), "gray").save(self.image)
@@ -191,7 +169,7 @@ class VisionAdapterTest(unittest.TestCase):
         for evidence, expected in cases:
             with self.subTest(evidence=evidence):
                 reply = adapter.ModelResponse.model_validate({"findings": [{
-                    "class_id": "flooding", "state": "detected", "evidence": evidence,
+                    "class_id": "flooding", "scenario_id": "water_01", "state": "detected", "evidence": evidence,
                     "bbox_xyxy": [100, 200, 900, 600],
                 }], "warnings": []})
                 with patch.object(adapter, "ask_engine", return_value=reply):

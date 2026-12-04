@@ -3,21 +3,22 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt
 from PySide6.QtGui import QImageReader
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+)
 
 from .api import russian_caption
-from .domain import CLASSES, city_time
+from .domain import ACTIVE_CLASSES as CLASSES, city_time
 from .report import fill_options
 
 
 class Monitoring(QWidget):
-    def __init__(self, api, preview, decode_image, on_incidents, *, automatic=False):
+    def __init__(self, api, preview, decode_image, on_incidents):
         super().__init__()
         self.api = api
         self.preview = preview
         self.decode_image = decode_image
         self.on_incidents = on_incidents
-        self.automatic = automatic
         self.cameras = {}
         self.reviews = {}
         self.frame_revision = 0
@@ -54,6 +55,9 @@ class Monitoring(QWidget):
         self.review.currentIndexChanged.connect(self.review_changed)
         self.camera.currentIndexChanged.connect(lambda: self.camera_changed(reset_interval=True))
         layout = QVBoxLayout(self)
+        add_camera = QPushButton("Добавить камеру", objectName="primary")
+        add_camera.clicked.connect(self.add_camera)
+        layout.addWidget(add_camera)
         layout.addWidget(self.camera)
         camera_actions = QHBoxLayout()
         for button in (self.toggle, self.snapshot, self.interval, self.save_interval, refresh):
@@ -69,15 +73,75 @@ class Monitoring(QWidget):
         layout.addLayout(review_actions)
         self.camera_changed()
         self.review_changed()
-        if automatic:
-            for widget in (self.review, self.kind, self.process, self.create):
-                widget.hide()
-            self.problem.clear()
 
     def refresh(self):
         self.api.request("GET", "/cameras", self.set_cameras)
-        if not self.automatic:
-            self.api.request("GET", "/review-items", self.set_reviews, params={"status": "open"})
+        self.api.request("GET", "/review-items", self.set_reviews, params={"status": "open"})
+
+    def add_camera(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Подключить камеру")
+        form = QFormLayout(dialog)
+        name, address, area, point = QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit()
+        address.setPlaceholderText("rtsp://…")
+        area.setPlaceholderText("Улица, дом или ориентир")
+        point.setPlaceholderText("54.7104, 20.4522")
+        form.addRow("Название", name)
+        form.addRow("RTSP-адрес", address)
+        form.addRow("Адрес участка", area)
+        form.addRow("Широта, долгота (для погоды и карты)", point)
+        scenario = QComboBox()
+        storm = ["fallen_tree", "hanging_wire", "pole_damage", "wind_damage"]
+        scenario.addItem("Все три категории", [*storm, "flooding", "road_ice"])
+        scenario.addItem("Подтопления", ["flooding"])
+        scenario.addItem("Гололёд", ["road_ice"])
+        scenario.addItem("Последствия шторма", storm)
+        form.addRow("Что проверяет камера", scenario)
+        check = QPushButton("Проверить подключение", objectName="primary")
+        check.setEnabled(False)
+        form.addRow(check)
+        status = QLabel()
+        status.setWordWrap(True)
+        form.addRow(status)
+
+        def enable():
+            check.setEnabled(bool(name.text().strip() and address.text().strip()))
+
+        def saved(data, error):
+            if error or not isinstance(data, dict):
+                status.setText(error or "Камера не добавлена.")
+                for field in (name, address, area, point, scenario):
+                    field.setEnabled(True)
+                enable()
+                return
+            self.set_cameras([*self.cameras.values(), data], None)
+            self.camera.setCurrentIndex(self.camera.findData(data["id"]))
+            dialog.accept()
+            self.capture()
+
+        def submit():
+            location = None
+            if point.text().strip():
+                try:
+                    latitude, longitude = map(float, point.text().split(","))
+                    if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+                        raise ValueError
+                    location = {"latitude": latitude, "longitude": longitude}
+                except ValueError:
+                    status.setText("Введите широту и долготу через запятую.")
+                    return
+            check.setEnabled(False)
+            for field in (name, address, area, point, scenario):
+                field.setEnabled(False)
+            self.api.request("POST", "/cameras", saved, data={
+                "name": name.text().strip(), "rtsp_url": address.text().strip(),
+                "area": area.text().strip() or None, "location": location, "agents": scenario.currentData(),
+            })
+
+        name.textChanged.connect(enable)
+        address.textChanged.connect(enable)
+        check.clicked.connect(submit)
+        dialog.exec()
 
     def set_cameras(self, data, error):
         if error or not isinstance(data, list):

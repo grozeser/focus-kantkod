@@ -27,7 +27,7 @@ CATALOG_SHAPES = {
 }
 
 
-def make_demo(target: Path):
+def make_demo(target: Path, *, include_controls=True):
     target.mkdir(parents=True, exist_ok=True)
     cases = [
         ("01-open-manhole", "open_manhole", (18, 45, 49, 65), "#241e1b"),
@@ -39,8 +39,6 @@ def make_demo(target: Path):
         ("07-clear", None, None, None),
         ("08-poor-visibility", None, None, None),
         ("09-alert-fire", "fire_smoke", (77, 12, 118, 62), "#a65036"),
-        ("10-crossing-first", "informal_crossing", (47, 42, 59, 64), "#edcb72"),
-        ("11-crossing-second", "informal_crossing", (67, 44, 80, 68), "#dd934f"),
         ("12-one-dark-lamp", "streetlight_outage", (36, 9, 47, 69), 1),
         ("13-dark-lamp-row", "streetlight_outage", (78, 9, 116, 69), 2),
         ("14-fallen-tree", "fallen_tree", (22, 38, 101, 65), "#514434"),
@@ -56,9 +54,17 @@ def make_demo(target: Path):
         ("24-damaged-sign", "road_sign_damage", (86, 13, 115, 59), None),
         ("25-unreadable-parking-sign", "unreadable_parking_sign", (90, 15, 118, 43), None),
         ("26-possible-injury", "possible_serious_injury", (37, 58, 82, 77), None),
+        ("27-tree-and-wire", "fallen_tree", (22, 38, 101, 65), "#514434"),
     ]
     fixtures = []
+    scenario_ids = {
+        "02-flooding": "water_01", "03-flooding-repeat": "water_01", "04-flooding-adjacent": "water_01",
+        "14-fallen-tree": "storm_01", "15-road-ice": "ice_01", "19-wind-damage": "storm_10",
+        "20-damaged-pole": "storm_08", "21-hanging-wire": "storm_07", "27-tree-and-wire": "storm_01",
+    }
     for name, class_id, box, color in cases:
+        if not include_controls and name not in scenario_ids and name not in ("07-clear", "08-poor-visibility"):
+            continue
         image = Image.new("RGB", (128, 88), "#c5d0d5")
         draw = ImageDraw.Draw(image)
         draw.polygon([(0, 88), (40, 28), (91, 28), (128, 88)], fill="#858987")
@@ -71,15 +77,12 @@ def make_demo(target: Path):
                 draw.line((x, 65, x, 14, x + 7, 14), fill="#a0a9af", width=2)
                 light = "#242d35" if x in dark_lamps else "#ffda85"
                 draw.ellipse((x + 4, 12, x + 9, 16), fill=light)
-        elif class_id == "informal_crossing":
-            x, y = box[0] + 5, box[1]
-            draw.ellipse((x - 3, y, x + 3, y + 6), fill=color)
-            draw.line((x, y + 7, x, y + 14), fill=color, width=3)
-            draw.line((x - 4, y + 10, x, y + 9, x + 5, y + 11), fill=color, width=2)
-            draw.line((x - 5, y + 20, x, y + 14, x + 5, y + 19), fill=color, width=2)
         elif class_id == "fallen_tree":
             draw.line((25, 63, 99, 51), fill=color, width=8)
             draw.line((73, 55, 96, 38, 92, 54, 100, 57), fill="#3c5447", width=4)
+            if name == "27-tree-and-wire":
+                for vertices, fill in CATALOG_SHAPES["hanging_wire"]:
+                    draw.polygon(list(zip(vertices[::2], vertices[1::2])), fill=fill)
         elif class_id in CATALOG_SHAPES:
             for vertices, fill in CATALOG_SHAPES[class_id]:
                 draw.polygon(list(zip(vertices[::2], vertices[1::2])), fill=fill)
@@ -107,13 +110,15 @@ def make_demo(target: Path):
         evidence = {
             "01-open-manhole": "На проезжей части видно открытое отверстие люка.",
             "05-container": "Отходы выступают выше края контейнера.",
-            "10-crossing-first": "Учебный кадр: пешеход переходит проезжую часть вне разметки.",
-            "11-crossing-second": "Учебный кадр: отдельное наблюдение перехода вне разметки.",
+            "27-tree-and-wire": "Ствол лежит поперёк проезда.",
             "12-one-dark-lamp": "Учебный кадр: один фонарь погас, соседние светятся.",
             "13-dark-lamp-row": "Учебный кадр: два соседних фонаря погасли, другие светятся.",
         }.get(name, "Синтетический пример для проверки API.")
         findings = [{"class_id": class_id, "bbox_xyxy": box, "state": "detected",
-                     "evidence": evidence}] if box and not poor else []
+                     "evidence": evidence, "scenario_id": scenario_ids[name]}] if name in scenario_ids and not poor else []
+        if name == "27-tree-and-wire":
+            findings.append({"class_id": "hanging_wire", "bbox_xyxy": (8, 22, 119, 58), "state": "detected",
+                             "evidence": "Провод провис над участком, занятым деревом.", "scenario_id": "storm_07"})
         fixtures.append({"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                          "result": {"frame_status": "insufficient_view" if poor else
                                     "findings_present" if findings else "no_findings", "findings": findings,
@@ -128,16 +133,19 @@ def make_demo(target: Path):
     cameras.append({"id": "demo-unmapped", "name": "Демо · неизвестный владелец",
                     "location": {"latitude": 54.706, "longitude": 20.48},
                     "area": "Учебная зона, Калининград (условный адрес)"})
+    cameras.append({"id": "demo-tree-wire", "name": "Демо · участок с проводами",
+                    "location": {"latitude": 54.706, "longitude": 20.48},
+                    "area": "Учебный участок с проводами, Калининград"})
     for key, label in (("calm", "Штиль"), ("storm", "Шторм и заморозки")):
         cameras.append({
             "id": f"demo-{key}", "name": f"Демо · {label}",
             "conditional_checks": True, "demo_weather": key,
             "location": {"latitude": 54.7104, "longitude": 20.4522},
-            "agents": ["fallen_tree", "road_ice", "overflowing_container"],
+            "agents": ["fallen_tree", "hanging_wire", "road_ice", "flooding"],
             "zones": {"scene": [0, 0, 128, 88]},
         })
     (target / "cameras.json").write_text(json.dumps(cameras, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
-    make_demo(Path(sys.argv[1]))
+    make_demo(Path(sys.argv[1]), include_controls=False)

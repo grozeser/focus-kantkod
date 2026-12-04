@@ -8,12 +8,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from src.image_geometry import box_iou as iou
+from src.vision.catalog import ACTIVE_FAMILIES, SCENARIOS
 
 from .models import (
     EMERGENCY_CLASSES, SCHEMA_VERSION, Camera, IncidentPatch, ReviewPatch, Status, VisionResult,
     VisionWarning, utc_now,
 )
 
+ACTIVE_INCIDENTS = "i.class_id IN (" + ", ".join(repr(kind) for kind in sorted(ACTIVE_FAMILIES)) + ")"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS camera (
@@ -212,6 +214,26 @@ class Store:
         with self.connect() as db:
             return [self.camera_view(row) for row in db.execute(CAMERA_QUERY + " ORDER BY id")]
 
+    def previous_camera_image(self, frame, captured):
+        earliest = (captured - timedelta(minutes=10)).isoformat(timespec="microseconds")
+        latest = captured.isoformat(timespec="microseconds")
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT storage_name FROM frame WHERE camera_id=? AND id<>? AND width=? AND height=?
+                   AND coalesce(captured_at, received_at)>=? AND coalesce(captured_at, received_at)<?
+                   ORDER BY coalesce(captured_at, received_at) DESC LIMIT 1""",
+                (frame["camera_id"], frame["id"], frame["width"], frame["height"], earliest, latest),
+            ).fetchone()
+        return self.frames / row["storage_name"] if row else None
+
+    def add_camera(self, camera):
+        with self.connect(write=True) as db:
+            db.execute(
+                "INSERT INTO camera(id, name, location, area, zones, interval_seconds) VALUES (?, ?, ?, ?, ?, ?)",
+                (camera.id, camera.name, camera.location.model_dump_json() if camera.location else None,
+                 camera.area, json.dumps(camera.zones), camera.interval_seconds),
+            )
+
     def camera(self, camera_id):
         with self.connect() as db:
             return self.camera_view(require(db.execute(CAMERA_QUERY + " WHERE id=?", (camera_id,)).fetchone()))
@@ -330,7 +352,8 @@ class Store:
             warnings = list(result.warnings)
             if result.frame_status == "insufficient_view" and not warnings:
                 warnings.append(VisionWarning(reason_code="insufficient_view", reason="Недостаточно видно."))
-            for finding in result.findings:
+            trees = []
+            for finding in sorted(result.findings, key=lambda item: item.class_id != "fallen_tree"):
                 # A blocked zone does not invalidate evidence in another zone of the same frame.
                 unreliable = any(
                     warning.reason_code != "uncertain_object" and (
@@ -339,14 +362,22 @@ class Store:
                     ) for warning in warnings
                 )
                 if finding.state == "detected" and not (self.dispatch_route and unreliable):
-                    self._record_finding(db, frame, finding)
+                    nearby = [key for tree, key in trees if tree.zone_id == finding.zone_id
+                              and iou(tree.bbox_xyxy, finding.bbox_xyxy) > 0] if finding.class_id == "hanging_wire" else []
+                    key = self._record_finding(db, frame, finding, related_incident=nearby[0] if len(nearby) == 1 else None)
+                    if finding.class_id == "fallen_tree":
+                        trees.append((finding, key))
                 elif not any(w.reason_code == "uncertain_object" and w.zone_id == finding.zone_id for w in warnings):
+                    scenario = SCENARIOS.get(finding.scenario_id)
                     warnings.append(VisionWarning(
-                        reason_code="uncertain_object", reason=finding.evidence,
+                        reason_code="uncertain_object",
+                        reason=(f"{scenario.title}. {finding.evidence}"[:1000] if scenario else finding.evidence),
                         zone_id=finding.zone_id, bbox_xyxy=finding.bbox_xyxy,
                     ))
             seen = set()
-            for warning in warnings if self.dispatch_route is None else []:
+            for warning in warnings:
+                if self.dispatch_route and warning.reason_code != "uncertain_object":
+                    continue
                 key = warning.reason_code, warning.zone_id
                 if key not in seen:
                     self._review_warning(db, frame, warning)
@@ -428,20 +459,42 @@ class Store:
             ).fetchone()
             return self._review_view(db, updated)
 
-    def _record_finding(self, db, frame, finding):
+    def _record_finding(self, db, frame, finding, *, related_incident=None):
         finding_id = str(uuid4())
         observed = self._observed(frame)
         db.execute("INSERT INTO finding VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                    (finding_id, frame["id"], frame["job_id"], finding.class_id,
-                    json.dumps(finding.bbox_xyxy), finding.state, finding.evidence, observed))
+                    json.dumps(finding.bbox_xyxy), finding.state,
+                    f"{SCENARIOS[finding.scenario_id].title}. {finding.evidence}" if finding.scenario_id else finding.evidence,
+                    observed))
+        if related_incident:
+            if not db.execute(
+                """SELECT 1 FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+                   WHERE l.incident_id=? AND f.frame_id=? AND f.class_id=?""",
+                (related_incident, frame["id"], finding.class_id),
+            ).fetchone():
+                db.execute("INSERT INTO incident_finding VALUES (?, ?)", (related_incident, finding_id))
+            if self.dispatch_route and db.execute(
+                "SELECT 1 FROM dispatch_ticket WHERE incident_id=?", (related_incident,)
+            ).fetchone():
+                for route in self.dispatch_route(frame["camera_id"], finding.class_id):
+                    if not db.execute(
+                        """SELECT 1 FROM dispatch_mail WHERE incident_id=? AND service=? AND task=?
+                           AND recipient=? AND replaced_at IS NULL""", (related_incident, route[0], route[1], route[3]),
+                    ).fetchone():
+                        self._insert_delivery(db, related_incident, route)
+                        db.execute("UPDATE dispatch_ticket SET processed_at=NULL WHERE incident_id=?",
+                                   (related_incident,))
+            return related_incident
         incident_id = self._matching_incident(db, frame, finding, observed)
         if incident_id is None:
-            self._new_incident(db, finding_id, frame["camera_id"], finding.class_id)
+            return self._new_incident(db, finding_id, frame["camera_id"], finding.class_id)
         elif not db.execute(
             """SELECT 1 FROM incident_finding l JOIN finding f ON f.id=l.finding_id
                WHERE l.incident_id=? AND f.frame_id=?""", (incident_id, frame["id"])
         ).fetchone():
             db.execute("INSERT INTO incident_finding VALUES (?, ?)", (incident_id, finding_id))
+        return incident_id
 
     def _matching_incident(self, db, frame, finding, observed):
         # Reanalysis can occur long after import and can replace the model result in the job
@@ -522,7 +575,10 @@ class Store:
     def _summaries(self, db, where, values):
         rows = db.execute(
             f"""SELECT i.*, min(f.observed_at) AS first_seen, max(f.observed_at) AS last_seen,
-                       count(f.id) AS observations
+                       CASE WHEN i.status='closed' THEN (SELECT max(e.at) FROM incident_event e
+                            WHERE e.incident_id=i.id AND e.action IN ('close', 'dispatch_complete'))
+                       END AS closed_at,
+                       count(DISTINCT f.frame_id) AS observations
                 FROM incident i JOIN incident_finding l ON l.incident_id=i.id
                 JOIN finding f ON f.id=l.finding_id
                 WHERE {where} GROUP BY i.id ORDER BY last_seen DESC, i.id""", values)
@@ -572,7 +628,8 @@ class Store:
 
     def due_deliveries(self):
         with self.connect() as db:
-            return self._mail_rows(db, """m.sent_at IS NULL AND m.replaced_at IS NULL AND m.delivery_error=0
+            return self._mail_rows(db, f"""{ACTIVE_INCIDENTS}
+                                          AND m.sent_at IS NULL AND m.replaced_at IS NULL AND m.delivery_error=0
                                           AND (m.retry_at IS NULL OR m.retry_at<=?)""", (utc_now(),), limit=8,
                                    oldest_first=True)
 
@@ -596,7 +653,7 @@ class Store:
 
     def mailbox(self):
         with self.connect() as db:
-            return self._mail_rows(db, "1")
+            return self._mail_rows(db, ACTIVE_INCIDENTS)
 
     def mail(self, mail_id):
         with self.connect() as db:
@@ -607,7 +664,8 @@ class Store:
 
     def reminders_due(self):
         with self.connect() as db:
-            return self._mail_rows(db, """m.replaced_at IS NULL AND t.completed_at IS NULL AND m.processed_at IS NULL
+            return self._mail_rows(db, f"""{ACTIVE_INCIDENTS}
+                                          AND m.replaced_at IS NULL AND t.completed_at IS NULL AND m.processed_at IS NULL
                                           AND m.sent_at IS NOT NULL AND m.reminder_at IS NULL
                                           AND m.reply_minutes IS NOT NULL
                                           AND (julianday(?) - julianday(m.sent_at))*1440 >= m.reply_minutes""",
@@ -734,15 +792,43 @@ class Store:
             self._event(db, incident_id, action, "", previous)
             return self._detail(db, incident_id)
 
-    def control_tickets(self):
+    def control_tickets(self, recheck_seconds=None):
         with self.connect() as db:
-            return db.execute("""SELECT t.*, i.class_id, i.camera_id FROM dispatch_ticket t
-                                 JOIN incident i ON i.id=t.incident_id WHERE t.control_job IS NOT NULL
-                                 OR t.control_capture IS NOT NULL OR t.control_due<=?""", (utc_now(),)).fetchall()
+            cutoff = ((datetime.now(timezone.utc) - timedelta(seconds=recheck_seconds)).isoformat(timespec="microseconds")
+                      if recheck_seconds is not None else None)
+            return db.execute(f"""SELECT t.*, i.class_id, i.camera_id FROM dispatch_ticket t
+                                 JOIN incident i ON i.id=t.incident_id WHERE {ACTIVE_INCIDENTS}
+                                 AND (t.control_job IS NOT NULL
+                                 OR t.control_capture IS NOT NULL OR t.control_due<=?
+                                 OR (t.control_due IS NULL AND t.completed_at IS NULL
+                                     AND i.status NOT IN ('closed', 'rejected') AND i.camera_id IS NOT NULL
+                                     AND i.class_id NOT IN ('fire_smoke', 'hanging_wire', 'possible_serious_injury')
+                                     AND EXISTS (SELECT 1 FROM dispatch_mail m WHERE m.incident_id=i.id
+                                                 AND m.replaced_at IS NULL)
+                                     AND NOT EXISTS (SELECT 1 FROM dispatch_mail m WHERE m.incident_id=i.id
+                                                     AND m.replaced_at IS NULL AND m.sent_at IS NULL)
+                                     AND (SELECT max(e.at) FROM incident_event e WHERE e.incident_id=i.id
+                                          AND e.action IN ('dispatch_sent', 'dispatch_recheck'))<=?))""",
+                              (utc_now(), cutoff)).fetchall()
 
-    def is_control_job(self, job_id):
+    def control_for_job(self, job_id):
         with self.connect() as db:
-            return db.execute("SELECT 1 FROM dispatch_ticket WHERE control_job=?", (job_id,)).fetchone() is not None
+            return db.execute("""SELECT t.incident_id, i.class_id FROM dispatch_ticket t
+                                 JOIN incident i ON i.id=t.incident_id WHERE t.control_job=?""", (job_id,)).fetchone()
+
+    def control_classes(self, ticket):
+        with self.connect() as db:
+            return {ticket["class_id"], *(row[0] for row in db.execute(
+                """SELECT DISTINCT f.class_id FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+                   WHERE l.incident_id=?""", (ticket["incident_id"],),
+            ))}
+
+    def related_mail_frames(self, incident_id):
+        with self.connect() as db:
+            return db.execute(
+                """SELECT f.storage_name FROM incident_attachment a JOIN frame f ON f.id=a.frame_id
+                   WHERE a.incident_id=? AND a.kind='related' ORDER BY a.id LIMIT 4""", (incident_id,),
+            ).fetchall()
 
     def finish_control(self, ticket, frame_id, note, *, wait=False):
         incident_id = ticket["incident_id"]
@@ -763,7 +849,8 @@ class Store:
         filters = {"class_id": class_id, "status": status, "camera_id": camera_id}
         selected = {column: value for column, value in filters.items() if value is not None}
         with self.connect() as db:
-            return self._summaries(db, " AND ".join(f"i.{column}=?" for column in selected) or "1",
+            where = " AND ".join((ACTIVE_INCIDENTS, *(f"i.{column}=?" for column in selected)))
+            return self._summaries(db, where,
                                    tuple(selected.values()))
 
     def _summary(self, db, incident_id):

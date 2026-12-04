@@ -1,6 +1,7 @@
 """Visual evidence rules for event agents that share the local Qwen engine."""
 
 from dataclasses import dataclass
+from .catalog import ACTIVE_FAMILIES
 
 
 @dataclass(frozen=True)
@@ -10,10 +11,7 @@ class EventAgent:
     operator_hint: str
 
 
-DEFAULT_AGENTS = frozenset({
-    "open_manhole", "flooding", "overflowing_container", "road_damage",
-    "fire_smoke", "informal_crossing", "streetlight_outage",
-})
+DEFAULT_AGENTS = ACTIVE_FAMILIES
 
 EVENT_AGENTS = {
     "open_manhole": EventAgent(
@@ -42,7 +40,7 @@ EVENT_AGENTS = {
         "Report whether one lamp or a row appears out. Exclude daylight, glare and unclear silhouettes.",
         "normal", "Проверить опору и участок наружного освещения.",
     ),
-    "fallen_tree": EventAgent("A visibly fallen trunk or large branch occupying a road or footpath. Exclude standing trees.", "high", "Проверить видимый признак и уточнить место."),
+    "fallen_tree": EventAgent("A fallen tree or broken branch obstructs a route, touches a vehicle, line or building, or hangs above an entrance or road. Exclude standing trees.", "high", "Проверить видимый признак и уточнить место."),
     "wind_damage": EventAgent("Visibly displaced or broken panels, signs or fixtures. Describe damage without inferring the cause.", "normal", "Проверить видимый признак и уточнить место."),
     "pole_damage": EventAgent("A visibly broken, fallen or dangerously tilted utility pole. Exclude normal perspective distortion.", "high", "Проверить видимый признак и уточнить место."),
     "hanging_wire": EventAgent("A distinct cable hanging low over a route or lying in it. Exclude overhead lines and branches.", "urgent", "Проверить видимый признак и уточнить место."),

@@ -117,9 +117,8 @@ def select_checks(
         "road_damage": (conditions.thaw_refreeze, "recent_thaw", 900),
         "flooding": (frame.water_alert, "water_alert", 30 if water else 300),
         "fire_smoke": (frame.urgent_candidate, "urgent_candidate", 30),
-        "informal_crossing": (frame.crossing_candidate, "crossing_candidate", 120),
         "streetlight_outage": (frame.changed, "light_changed", 120),
-        "fallen_tree": (wind and frame.changed, "obstacle_changed", 30 if wind else 0),
+        "fallen_tree": (frame.changed, "obstacle_changed", 30 if wind else 0),
         "wind_damage": (frame.changed, "object_changed", 90 if wind else 0),
         "pole_damage": (frame.changed, "object_changed", 90 if wind else 0),
         "hanging_wire": (frame.urgent_candidate, "urgent_candidate", 30 if wind or ice else 300),
@@ -134,7 +133,9 @@ def select_checks(
     decisions = {}
     for kind in sorted(enabled):
         if kind == "overflowing_container":
-            decisions[kind] = Decision("blurred" if frame.blurred else "container_visible", not frame.blurred)
+            ready = not frame.blurred and (kind in requested or frame.changed or due(now, previous.get(kind), 900))
+            reason = "blurred" if frame.blurred else "container_visible" if ready else "control_not_due"
+            decisions[kind] = Decision(reason, ready)
         elif kind not in rules:
             continue
         elif not frame.readable or frame.blurred:
@@ -149,7 +150,7 @@ def select_checks(
                 decisions[kind] = Decision(reason, True)
             elif interval and due(now, previous.get(kind), interval):
                 context = {
-                    "fallen_tree": "wind_window", "wind_damage": "wind_window",
+                    "fallen_tree": "wind_window" if wind else "control_due", "wind_damage": "wind_window",
                     "pole_damage": "wind_window", "road_ice": "frost_window",
                     "roof_ice": "frost_window", "snow_blockage": "snow_window",
                     "flooding": "wet_window" if water else "control_due",

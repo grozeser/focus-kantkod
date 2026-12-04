@@ -2,6 +2,11 @@ openapi: 3.1.0
 info:
   title: Фокус · локальный API
   version: 0.2.0
+servers:
+- url: http://127.0.0.1:{port}
+  variables:
+    port:
+      default: '8765'
 paths:
   /api/v1/health:
     get:
@@ -69,6 +74,42 @@ paths:
                 title: Response Cameras Api V1 Cameras Get
         '401':
           description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
+    post:
+      summary: Create Camera
+      operationId: create_camera_api_v1_cameras_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CameraCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraState'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Unprocessable Content
           content:
             application/json:
               schema:
@@ -971,6 +1012,53 @@ components:
       required:
       - file
       title: Body_upload_frame_api_v1_frames_post
+    CameraCreate:
+      properties:
+        name:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Name
+        rtsp_url:
+          type: string
+          format: password
+          title: Rtsp Url
+          writeOnly: true
+        interval_seconds:
+          type: integer
+          maximum: 3600.0
+          minimum: 1.0
+          title: Interval Seconds
+          default: 30
+        area:
+          anyOf:
+          - type: string
+            maxLength: 200
+          - type: 'null'
+          title: Area
+        location:
+          anyOf:
+          - $ref: '#/components/schemas/Geo'
+          - type: 'null'
+        agents:
+          items:
+            $ref: '#/components/schemas/ClassId'
+          type: array
+          uniqueItems: true
+          title: Agents
+          default:
+          - fallen_tree
+          - flooding
+          - hanging_wire
+          - pole_damage
+          - road_ice
+          - wind_damage
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - rtsp_url
+      title: CameraCreate
     CameraPatch:
       properties:
         interval_seconds:
@@ -1481,6 +1569,12 @@ components:
           type: string
           format: date-time
           title: Last Seen
+        closed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Closed At
         observations:
           type: integer
           title: Observations
@@ -1667,6 +1761,12 @@ components:
           type: string
           format: date-time
           title: Last Seen
+        closed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Closed At
         observations:
           type: integer
           title: Observations
@@ -2046,6 +2146,11 @@ components:
             minLength: 1
           - type: 'null'
           title: Zone Id
+        scenario_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scenario Id
       additionalProperties: false
       type: object
       required:
@@ -2128,8 +2233,3 @@ components:
     HTTPBearer:
       type: http
       scheme: bearer
-servers:
-- url: http://127.0.0.1:{port}
-  variables:
-    port:
-      default: '8765'

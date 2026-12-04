@@ -10,6 +10,7 @@ from urllib.request import build_opener
 from PIL import Image, ImageChops, ImageStat
 
 from src.vision.adapter import checked_zones
+from src.vision.catalog import ACTIVE_FAMILIES
 from src.vision.agents import DEFAULT_AGENTS
 
 from .check_policy import Conditions, Decision, ForecastCache, ForecastHour, ZoneFrame, measure, select_checks
@@ -59,6 +60,7 @@ class AnalysisPlan:
     samples: dict[str, Image.Image]
     at: datetime
     recent_rain: bool
+    frost: bool
 
 
 def in_hours(hour, start, end):
@@ -144,6 +146,7 @@ class AnalysisPlanner:
                 enabled = camera.zone_agents.get(
                     zone_id, camera.agents or frozenset(camera.scheduled_agents) or DEFAULT_AGENTS,
                 )
+                enabled = enabled & ACTIVE_FAMILIES
                 if not manual:
                     enabled = frozenset(kind for kind in enabled if kind not in camera.scheduled_agents
                                         or zone_id in camera.scheduled_agents[kind].zones)
@@ -178,7 +181,8 @@ class AnalysisPlanner:
                         bbox_xyxy=box, zone_id=zone_id,
                     ))
         self.latest[camera.id] = {"weather_status": weather.status, "active_checks": reasons}
-        return AnalysisPlan(scopes, warnings, samples, at, weather.recent_rain)
+        return AnalysisPlan(scopes, warnings, samples, at, weather.recent_rain,
+                            weather.conditions.frost_risk or weather.conditions.thaw_refreeze)
 
     def completed(self, camera, plan):
         # A failed model request must not consume the next scheduled check.

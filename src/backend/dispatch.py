@@ -24,8 +24,9 @@ DEMO_ROUTES = {
         ("МКУ «ГДСР»", "Обозначить и при необходимости оградить опасный участок", 120),
         ("Владелец инженерной сети", "Проверить и восстановить крышку люка", None),
     ],
-    "overflowing_container": [("«ЕСОО»", "Вывезти отходы с контейнерной площадки", 60)],
     "flooding": [("МБУ «Гидротехник»", "Проверить городскую ливневую сеть", None)],
+    "fallen_tree": [("Дорожная служба · демо", "Оградить участок и освободить проезд от дерева", None)],
+    "road_ice": [("Дорожная служба · демо", "Проверить видимую наледь и обработать опасный участок", None)],
     "road_damage": [("МКУ «ГДСР»", "Обследовать повреждение покрытия", None)],
     "fire_smoke": [("ЕДДС", "Принять автоматический сигнал о дыме или пламени", None)],
     "hanging_wire": [("ЕДДС", "Принять автоматический сигнал об опасном проводе", None)],
@@ -42,6 +43,7 @@ def address(value):
 class Dispatch:
     def __init__(self, store, payload, mock):
         self.store, self.payload, self.mock = store, payload, mock
+        self.recheck_seconds = max(30, int(os.environ.get("FOCUS_RECHECK_SECONDS", "1800")))
         self.inbox = store.root / "test-inbox"
         self.host = os.environ.get("FOCUS_SMTP_HOST", "").strip()
         self.security = os.environ.get("FOCUS_SMTP_SECURITY", "ssl")
@@ -183,6 +185,17 @@ class Dispatch:
             output = io.BytesIO()
             image.save(output, "JPEG", quality=86)
         mail.add_attachment(output.getvalue(), maintype="image", subtype="jpeg", filename="focus-frame.jpg")
+        for index, frame in enumerate(self.store.related_mail_frames(row["incident_id"]), 1):
+            try:
+                with Image.open(self.store.frames / frame["storage_name"]) as original:
+                    image = ImageOps.exif_transpose(original).convert("RGB")
+                    image.thumbnail((1600, 1600))
+                    output = io.BytesIO()
+                    image.save(output, "JPEG", quality=86)
+                mail.add_attachment(output.getvalue(), maintype="image", subtype="jpeg",
+                                    filename=f"focus-angle-{index}.jpg")
+            except OSError:
+                continue
         return mail
 
     def send(self, row, *, reminder=False):
@@ -235,13 +248,15 @@ class Dispatch:
                     self.store.reminder_result(row["id"], failed=True)
                 else:
                     self.store.reminder_result(row["id"])
-            for ticket in self.store.control_tickets():
+            for ticket in self.store.control_tickets(None if self.mock else self.recheck_seconds):
                 self.check_result(ticket, monitor)
             await asyncio.sleep(0.35)
 
     def demo_control(self, incident):
-        source = self.payload / "demo" / "18-empty-container.png"
-        if incident["class_id"] != "overflowing_container" or not source.is_file():
+        kind = incident["class_id"]
+        supported = {"fallen_tree", "road_ice", "flooding"}
+        source = self.payload / "demo" / "07-clear.png"
+        if kind not in supported or not source.is_file():
             raise StoreError("control_unavailable")
         frame = self.store.put_frame(
             source, ".png", source.name,
@@ -250,7 +265,7 @@ class Dispatch:
         return self.store.submit(frame)
 
     def check_result(self, ticket, monitor):
-        if ticket["control_due"]:
+        if not ticket["control_capture"] and not ticket["control_job"]:
             try:
                 if self.mock:
                     job = self.demo_control(ticket)
@@ -279,10 +294,11 @@ class Dispatch:
         if job and job["status"] in ("queued", "running"):
             return
         result = job and job.get("result")
+        required = self.store.control_classes(ticket)
         if (not result or result["frame_status"] not in ("no_findings", "findings_present")
-                or result["warnings"] or ticket["class_id"] not in result.get("checked_classes", ())):
+                or result["warnings"] or not required.issubset(result.get("checked_classes", ()))):
             self.store.finish_control(ticket, None, "Ожидаем пригодный контрольный кадр.", wait=True)
-        elif any(item["class_id"] == ticket["class_id"] for item in result["findings"]):
+        elif any(item["class_id"] in required for item in result["findings"]):
             self.store.finish_control(ticket, None, "Камера по-прежнему видит проблему.")
         else:
             self.store.finish_control(ticket, job["frame_id"], "Устранение подтверждено контрольным кадром.")

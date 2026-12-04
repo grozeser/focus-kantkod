@@ -39,6 +39,29 @@ def state(api):
     return api.get(API + "/cameras").json()[0]
 
 
+def test_add_camera_persists_without_exposing_credentials(tmp_path, payload, monkeypatch):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "cameras.json").write_text("[]", encoding="utf-8")
+
+    async def frame(_self, _source, destination):
+        destination.write_bytes((payload / "demo" / "07-clear.png").read_bytes())
+
+    monkeypatch.setattr(RtspDecoder, "read", frame)
+    with client(profile, payload) as api:
+        assert api.post(API + "/cameras", json={"name": "Bad", "rtsp_url": "https://example.invalid"}).status_code == 409
+        reply = api.post(API + "/cameras", json={
+            "name": "Учебная камера", "rtsp_url": "rtsp://operator:example-password@127.0.0.1:8554/stream",
+        })
+        assert reply.status_code == 201 and "example-password" not in reply.text
+        camera_id = reply.json()["id"]
+        receipt = api.post(f"{API}/cameras/{camera_id}/capture").json()
+        result = until(lambda: api.get(f"{API}/captures/{receipt['id']}").json().get("frame_id"))
+        assert result
+    with client(profile, payload) as api:
+        assert state(api)["id"] == camera_id and state(api)["source_configured"]
+
+
 def test_invalid_rtsp_address_leaves_other_cameras_and_manual_analysis_available(tmp_path, payload):
     profile = tmp_path / "profile"
     profile.mkdir()
@@ -91,8 +114,8 @@ def test_mixed_visibility_preserves_detected_and_uncertain_signals(tmp_path, pay
     result = {
         "frame_status": "findings_present",
         "findings": [
-            {"class_id": "flooding", "bbox_xyxy": [0, 0, 10, 10], "state": "detected", "evidence": "Water"},
-            {"class_id": "road_damage", "bbox_xyxy": [20, 0, 30, 10], "state": "uncertain",
+            {"class_id": "flooding", "scenario_id": "water_01", "bbox_xyxy": [0, 0, 10, 10], "state": "detected", "evidence": "Water"},
+            {"class_id": "road_ice", "scenario_id": "ice_01", "bbox_xyxy": [20, 0, 30, 10], "state": "uncertain",
              "evidence": "Could be a seam", "zone_id": "road"},
         ],
         "warnings": [{"reason_code": "obstructed", "reason": "Occluded", "zone_id": "sidewalk"}],

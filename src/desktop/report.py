@@ -6,7 +6,56 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .domain import CATEGORIES, CITY_TIME, CLASSES, CLASS_CATEGORIES, hotspot_rows, period_bounds
+from .domain import ACTIVE_CLASSES as CLASSES, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, city_time, hotspot_rows, period_bounds
+
+
+class ExecutionReport(QWidget):
+    def __init__(self, open_incident):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Номер", "Событие", "Адрес", "Появилось", "Закрыто", "Исполнение"])
+        self.table.setEditTriggers(self.table.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(self.table.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.cellDoubleClicked.connect(lambda row, _: open_incident(
+            self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)))
+        layout.addWidget(self.table)
+
+    def set_records(self, records, cameras):
+        counts = dict.fromkeys(("Открыто", "В работе", "Закрыто в срок", "Просрочено"), 0)
+        rows = [item for item in records if item["status"] != "rejected"]
+        self.table.setRowCount(len(rows))
+        now = datetime.now(CITY_TIME)
+        for row, item in enumerate(rows):
+            dispatch = item.get("dispatch") or {}
+            closed = city_time(dispatch.get("completed_at") or item.get("closed_at"))
+            deadlines = [date for delivery in dispatch.get("deliveries", [])
+                         if (date := city_time(delivery.get("deadline")))]
+            late = bool(deadlines and (closed or now) > min(deadlines))
+            state = ("Просрочено" if late else "Закрыто в срок" if closed and deadlines
+                     else "Закрыто" if closed or item["status"] == "closed"
+                     else "В работе" if item["status"] == "assigned" or dispatch.get("phase") == "checking"
+                     else "Открыто")
+            if state in counts:
+                counts[state] += 1
+            camera = cameras.get(str(item.get("camera_id")), {})
+            created = city_time(item.get("first_seen"))
+            values = (
+                str(item["id"])[:8].upper(), CLASSES.get(item["class_id"], item["class_id"]),
+                str(camera.get("area") or camera.get("name") or "—"), created.strftime("%d.%m %H:%M") if created else "—",
+                closed.strftime("%d.%m %H:%M") if closed else "—", state,
+            )
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(value)
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, str(item["id"]))
+                self.table.setItem(row, column, cell)
+        self.summary.setText("   ·   ".join(f"{label} {count}" for label, count in counts.items()))
 
 
 def fill_options(box, prompt, items, selected=""):
@@ -20,9 +69,8 @@ def fill_options(box, prompt, items, selected=""):
 
 
 class HotspotReport(QWidget):
-    def __init__(self, *, crossings=False):
+    def __init__(self):
         super().__init__()
-        self.crossings = crossings
         self.records = []
         self.period = QComboBox()
         for code, label in (("month", "Месяц"), ("season", "Сезон"), ("year", "Год")):
@@ -70,22 +118,13 @@ class HotspotReport(QWidget):
         dates.addStretch()
         controls.addStretch()
         layout = QVBoxLayout(self)
-        title = QLabel("Востребованные места перехода" if crossings else "Проблемные места")
+        title = QLabel("Проблемные места")
         title.setObjectName("heading")
         layout.addWidget(title)
         layout.addLayout(controls)
         layout.addLayout(dates)
         layout.addWidget(self.summary)
         layout.addWidget(self.table, 1)
-        if crossings:
-            self.period.hide()
-            self.group.hide()
-            self.kind.hide()
-            self.table.setHorizontalHeaderLabels(
-                ["Место", "Подтверждённые наблюдения", "Срочные", "Устранено", "Тип", "Последний"]
-            )
-            for column in (2, 3, 4):
-                self.table.hideColumn(column)
         self.group.currentIndexChanged.connect(self.filter_types)
         for box in (self.period, self.kind, self.camera):
             box.currentIndexChanged.connect(self.render)
@@ -112,7 +151,7 @@ class HotspotReport(QWidget):
         start, end = period_bounds(period, now, anchor)
         rows = hotspot_rows(
             self.records, period, now=now, anchor=anchor, category_id=self.group.currentData(),
-            class_id="informal_crossing" if self.crossings else self.kind.currentData(),
+            class_id=self.kind.currentData(),
             camera_id=self.camera.currentData(),
             repeat_only=self.repeated.isChecked(),
         )
@@ -129,8 +168,6 @@ class HotspotReport(QWidget):
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.table.setItem(index, column, cell)
         result = f"Мест: {len(rows)} · Уникальных подтверждённых инцидентов: {sum(row['count'] for row in rows)}."
-        if self.crossings:
-            result = f"Мест: {len(rows)} · Подтверждённых наблюдений: {sum(row['count'] for row in rows)}."
         if not rows:
             result = "По выбранным условиям мест нет."
         self.summary.setText(

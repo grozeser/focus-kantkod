@@ -14,14 +14,15 @@ from PySide6.QtWidgets import (
 )
 
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+from src.vision.catalog import SCENARIOS
 
 from .api import russian_caption
 from .domain import (
-    ACTIONS, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLASSES, CLOSED, DISPATCH_STATES,
+    ACTIONS, ACTIVE_CLASSES as CLASSES, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLOSED, DISPATCH_STATES,
     PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, elapsed_hms, incident_clock, priority,
 )
 from .mailbox import Mailbox
-from .report import HotspotReport, fill_options
+from .report import ExecutionReport, HotspotReport, fill_options
 from .monitoring import Monitoring
 from .settings import SettingsPanel
 from .theme import BRAND, DARK, LIGHT, STYLE, WORDMARK, FocusBackdrop, icon, load_font
@@ -108,11 +109,13 @@ class FramePreview(QGraphicsView):
         self.setDragMode(self.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(self.ViewportAnchor.AnchorUnderMouse)
         self.size_in_pixels = None
+        self.original = None
 
     def show_image(self, pixmap=None, findings=()):
         scene = self.scene()
         scene.clear()
         self.size_in_pixels = None
+        self.original = pixmap
         if pixmap is None or pixmap.isNull():
             return
         scene.addPixmap(pixmap)
@@ -130,7 +133,9 @@ class FramePreview(QGraphicsView):
             pen = QPen(color, 2)
             pen.setCosmetic(True)
             scene.addRect(QRectF(left, top, right - left, bottom - top), pen)
-            title = scene.addSimpleText(CLASSES.get(finding.get("class_id"), "Объект"), QFont("Montserrat", 13))
+            scenario = SCENARIOS.get(finding.get("scenario_id"))
+            title = scene.addSimpleText(scenario.title if scenario else CLASSES.get(finding.get("class_id"), "Объект"),
+                                        QFont("Montserrat", 13))
             title.setBrush(QColor("#071b16"))
             width, height = title.boundingRect().width(), title.boundingRect().height()
             x = max(0, min(left, pixmap.width() - width - 8))
@@ -143,6 +148,25 @@ class FramePreview(QGraphicsView):
     def fit_frame(self):
         if self.size_in_pixels is not None:
             self.fitInView(self.size_in_pixels, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def enlarge(self):
+        if self.size_in_pixels is not None and self.transform().m11() < 7:
+            self.scale(1.25, 1.25)
+
+    def open_original(self):
+        if self.original is None or self.original.isNull():
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Оригинал кадра")
+        dialog.resize(1080, 720)
+        layout = QVBoxLayout(dialog)
+        preview = FramePreview()
+        layout.addWidget(preview, 1)
+        preview.show_image(self.original)
+        zoom = QPushButton("Увеличить")
+        zoom.clicked.connect(preview.enlarge)
+        layout.addWidget(zoom)
+        dialog.exec()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -246,15 +270,14 @@ class FocusWindow(QMainWindow):
         self.tabs.addTab(self.map_panel, "Карта")
         self.report = HotspotReport()
         self.tabs.addTab(self.report, "Проблемные места")
-        self.crossing_report = HotspotReport(crossings=True)
-        self.tabs.addTab(self.crossing_report, "Переходы за месяц")
+        self.execution_report = ExecutionReport(self.select_on_map)
+        self.tabs.addTab(self.execution_report, "Исполнение")
         if not self.demo:
-            self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents,
-                                      automatic=True)
+            self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
         self.settings_panel = SettingsPanel(profile)
         self.tabs.addTab(self.settings_panel, "Настройки")
-        for panel in (self.mailbox, self.map_panel, self.report, self.crossing_report, self.settings_panel):
+        for panel in (self.mailbox, self.map_panel, self.report, self.execution_report, self.settings_panel):
             panel.setObjectName("workspace")
         if not self.demo:
             self.monitor.setObjectName("workspace")
@@ -288,12 +311,16 @@ class FocusWindow(QMainWindow):
             "Почта": ("Почта", "mail"),
             "Карта": ("Карта", "map"),
             "Проблемные места": ("Проблемные\nместа", "map-pin"),
-            "Переходы за месяц": ("Переходы\nза месяц", "crossings"),
+            "Исполнение": ("Исполнение", "list-checks"),
             "Камеры и проверка": ("Камеры\nи проверка", "video"),
             "Настройки": ("Настройки", "settings"),
         }
         self.navigation = QButtonGroup(rail)
-        for index in range(self.tabs.count()):
+        primary = ("Инциденты", "Почта", "Камеры и проверка")
+        for index in sorted(range(self.tabs.count()), key=lambda i: (
+            self.tabs.tabText(i) not in primary,
+            primary.index(self.tabs.tabText(i)) if self.tabs.tabText(i) in primary else i,
+        )):
             name = self.tabs.tabText(index)
             caption, glyph = sections[name]
             button = QToolButton(objectName="navigation")
@@ -411,6 +438,12 @@ class FocusWindow(QMainWindow):
         fit = QPushButton("Вписать кадр")
         fit.clicked.connect(self.detail_preview.fit_frame)
         buttons.addWidget(fit)
+        zoom = QPushButton("Увеличить")
+        zoom.clicked.connect(self.detail_preview.enlarge)
+        buttons.addWidget(zoom)
+        original = QPushButton("Открыть оригинал")
+        original.clicked.connect(self.detail_preview.open_original)
+        buttons.addWidget(original)
         self.attach_after = QPushButton("Фото после")
         self.attach_after.setEnabled(False)
         self.attach_after.clicked.connect(self.choose_after)
@@ -492,7 +525,7 @@ class FocusWindow(QMainWindow):
         self.fixtures_button = QPushButton("Загрузить тестовые кадры")
         self.fixtures_button.hide()
         self.fixtures_button.clicked.connect(self.add_fixtures)
-        self.mail_fixtures = QPushButton("Демо · люк и контейнер")
+        self.mail_fixtures = QPushButton("Демо · подтопление, гололёд и шторм")
         self.mail_fixtures.hide()
         self.mail_fixtures.clicked.connect(lambda: self.add_fixtures(mail_scenario=True))
         self.analyze_button = QPushButton("Анализировать набор", objectName="primary")
@@ -589,6 +622,8 @@ class FocusWindow(QMainWindow):
             return
         incidents = {str(item["id"]): item for item in result if isinstance(item, dict) and item.get("id")}
         if self.incidents == incidents:
+            if self.tabs.currentWidget() is self.execution_report:
+                self.execution_report.set_records(list(incidents.values()), self.cameras)
             return
         self.incidents = incidents
         self.render_incidents()
@@ -600,7 +635,7 @@ class FocusWindow(QMainWindow):
         records = list(self.incidents.values())
         cameras = {key: self.camera_name(key) for key in self.cameras}
         self.report.set_records(records, cameras)
-        self.crossing_report.set_records(records, cameras)
+        self.execution_report.set_records(records, self.cameras)
 
     def open_in_progress(self):
         for box in (self.filter_group, self.filter_class, self.filter_camera, self.filter_priority):
@@ -759,9 +794,11 @@ class FocusWindow(QMainWindow):
         if self.demo_directory and phase == "sent":
             available.append("dispatch_accept")
             self.action.addItem("Демо · служба приняла", "dispatch_accept")
-        if self.demo_directory and phase == "processed" and incident.get("class_id") == "overflowing_container":
+        if self.demo_directory and phase == "processed" and incident.get("class_id") in {
+            "fallen_tree", "road_ice", "flooding",
+        }:
             available.append("dispatch_check")
-            self.action.addItem("Демо · вывоз выполнен", "dispatch_check")
+            self.action.addItem("Демо · проверить устранение", "dispatch_check")
         self.apply_action.setEnabled(bool(available))
         self.attach_after.setEnabled(not dispatch and status != "rejected")
         self.evidence.blockSignals(True)
@@ -909,11 +946,12 @@ class FocusWindow(QMainWindow):
             self.apply_action.setEnabled(False)
 
             def updated(data, error):
-                if revision == self.detail_revision:
+                if self.current_id == incident_id:
                     if error:
                         self.apply_action.setEnabled(True)
                     else:
-                        self.show_incident(revision, data, None)
+                        self.detail_revision += 1
+                        self.show_incident(self.detail_revision, data, None)
                 self.notice.setText(error or "Ответ тестовой службы получен.")
                 self.refresh_incidents()
 
@@ -999,7 +1037,8 @@ class FocusWindow(QMainWindow):
                 index = self.camera_choice.findData("demo-1")
                 if index >= 0:
                     self.camera_choice.setCurrentIndex(index)
-                self.add_files([self.demo_directory / name for name in ("01-open-manhole.png", "05-container.png")])
+                self.add_files([self.demo_directory / name for name in
+                                ("27-tree-and-wire.png", "15-road-ice.png", "02-flooding.png")])
             else:
                 self.add_files(sorted(self.demo_directory.iterdir()))
 

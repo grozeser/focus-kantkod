@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from src.vision.adapter import NoRedirect
 from .models import Health, VisionResult
+from src.vision.catalog import ACTIVE_FAMILIES, available_scenarios
 from .model_update import active_model
 
 LOGGER = logging.getLogger(__name__)
@@ -238,24 +239,37 @@ class Runtime:
             return None
 
     async def analyze(self, image: Path, zones, width, height, *, agents=None,
-                      agents_by_zone=None, recent_precipitation=False):
+                      agents_by_zone=None, recent_precipitation=False, frost=False, previous=None):
         if not image.is_file():
             raise AnalysisError("frame_unreadable")
         try:
+            agents = ACTIVE_FAMILIES if agents is None else ACTIVE_FAMILIES.intersection(agents)
+            if not agents and agents_by_zone is None:
+                return VisionResult(frame_status="skipped", findings=[], warnings=[])
+            if agents_by_zone is not None:
+                agents_by_zone = {key: ACTIVE_FAMILIES.intersection(kinds) for key, kinds in agents_by_zone.items()}
             scopes = {"agents": agents} if agents is not None else {}
             if agents_by_zone is not None:
                 scopes["agents_by_zone"] = agents_by_zone
             if recent_precipitation:
                 scopes["recent_precipitation"] = True
+            if frost:
+                scopes["frost"] = True
+            if previous is not None:
+                scopes["previous"] = previous
             if self.mock:
                 raw = await asyncio.to_thread(self.mock_result, image)
             else:
                 async with self.engine_in_use:
                     raw = await self._call_adapter(image, zones, **scopes)
             result = VisionResult.model_validate(raw)
-            if agents is not None or agents_by_zone is not None:
+            if agents is not None or agents_by_zone is not None or any(
+                item.class_id == "informal_crossing" for item in result.findings
+            ):
                 findings = []
                 for item in result.findings:
+                    if item.class_id not in ACTIVE_FAMILIES:
+                        continue
                     zone = item.zone_id or ""
                     if self.mock and agents_by_zone is not None and not item.zone_id and zones:
                         # Old demo fixtures have a box but no zone. Use its centre.
@@ -263,9 +277,12 @@ class Runtime:
                         x, y = (left + right) / 2, (top + bottom) / 2
                         zone = next((name for name, (l, t, r, b) in zones.items() if l <= x < r and t <= y < b), "")
                         item = item.model_copy(update={"zone_id": zone or None})
-                    if ((agents is None or item.class_id in agents) and
-                            (agents_by_zone is None or item.class_id in agents_by_zone.get(zone, ()))):
-                        findings.append(item)
+                    active = agents if agents_by_zone is None else agents_by_zone.get(zone, frozenset())
+                    scenario = available_scenarios(active, zone=zone, frost=frost,
+                                                   sequence=previous is not None).get(item.scenario_id)
+                    if scenario and scenario.family == item.class_id:
+                        findings.append(item.model_copy(update={"state": "uncertain"})
+                                        if scenario.context in ("sequence", "frost") else item)
                 status = result.frame_status
                 if status == "findings_present" and not findings:
                     status = "insufficient_view" if result.warnings else "no_findings"
@@ -281,20 +298,25 @@ class Runtime:
         except OSError:
             raise AnalysisError("frame_unreadable") from None
 
-    async def _call_adapter(self, image, zones, *, agents=None, agents_by_zone=None, recent_precipitation=False):
+    async def _call_adapter(self, image, zones, *, agents=None, agents_by_zone=None, recent_precipitation=False,
+                            frost=False, previous=None):
         env = os.environ.copy()
         env.pop("FOCUS_VISION_AGENTS", None)
         env.pop("FOCUS_ZONE_AGENTS", None)
+        env.pop("FOCUS_VISION_PREVIOUS", None)
         env.pop("FOCUS_VISION_ZONE_AGENTS", None)
         env.update(FOCUS_LLAMA_URL=self.engine_url, FOCUS_LLAMA_TOKEN=self.engine_key,
                    FOCUS_MODEL_VERSION=self.model_version,
                    FOCUS_VISION_DETAILED="1" if self.detailed_vision else "0",
                    FOCUS_VISION_EDGE=str(self.image_edge),
-                   FOCUS_VISION_RAIN="1" if recent_precipitation else "0")
+                   FOCUS_VISION_RAIN="1" if recent_precipitation else "0",
+                   FOCUS_VISION_FROST="1" if frost else "0")
         if agents is not None:
             env["FOCUS_VISION_AGENTS"] = ",".join(sorted(agents))
         if agents_by_zone is not None:
             env["FOCUS_ZONE_AGENTS"] = json.dumps({zone: sorted(classes) for zone, classes in agents_by_zone.items()})
+        if previous is not None:
+            env["FOCUS_VISION_PREVIOUS"] = str(previous)
         process = await asyncio.create_subprocess_exec(
             *child_command("--vision-worker", self.adapter, str(image)),
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

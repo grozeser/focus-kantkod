@@ -132,6 +132,15 @@ class CameraPatch(Input):
         return self
 
 
+class CameraCreate(Input):
+    name: Annotated[str, Field(min_length=1, max_length=200)]
+    rtsp_url: SecretStr
+    interval_seconds: Interval = 30
+    area: Annotated[str, Field(max_length=200)] | None = None
+    location: Geo | None = None
+    agents: frozenset[ClassId] = frozenset({ClassId.flooding, ClassId.road_ice, ClassId.fallen_tree,
+                                          ClassId.hanging_wire, ClassId.pole_damage, ClassId.wind_damage})
+
 class CaptureReceipt(BaseModel):
     id: UUID
 
@@ -156,6 +165,7 @@ class VisionFinding(Input):
     state: Literal["detected", "uncertain"]
     evidence: Annotated[str, Field(min_length=1, max_length=1000)]
     zone_id: Zone | None = None
+    scenario_id: str | None = None
 
 
 class VisionResult(Input):
@@ -284,6 +294,7 @@ class IncidentSummary(BaseModel):
     service: str | None
     first_seen: AwareDatetime
     last_seen: AwareDatetime
+    closed_at: AwareDatetime | None = None
     observations: int
     dispatch: DispatchStatus | None = None
 

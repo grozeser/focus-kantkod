@@ -14,9 +14,9 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from src.backend.check_policy import measure
 from src.image_geometry import box_iou
 from src.vision.agents import DEFAULT_AGENTS, EVENT_AGENTS
+from src.vision.catalog import ACTIVE_FAMILIES, available_scenarios
 
 ClassId = Literal["open_manhole", "flooding", "overflowing_container", "road_damage", "fire_smoke",
                   "informal_crossing", "streetlight_outage",
@@ -35,14 +35,6 @@ NO_WATER_EVIDENCE = re.compile(
 )
 
 PROMPT = """Inspect this fixed urban camera image. Report only visible evidence in Russian.
-Classes: open_manhole (visible hole or displaced cover; shadows and closed lids are negatives),
-flooding (pooled water on a road or footpath; exclude wet asphalt and reflections),
-overflowing_container (waste above the rim or piled against the container),
-road_damage (clear pothole, crack or broken pavement; exclude joints, markings and shadows),
-fire_smoke (visible flame or distinct smoke plume; ambiguous steam, haze and reflections
-are not clear fire evidence),
-informal_crossing (a person visibly crossing the carriageway away from a marked crossing; exclude walking along the road and waiting at the curb),
-streetlight_outage (visible unlit street lamps at night when comparable nearby lamps are lit; exclude daylight and ambiguous views).
 Use detected for clear evidence, uncertain for a plausible object with ambiguous evidence.
 Give tight bbox_xyxy boxes as integers from 0 to 1000 relative to this image, in order
 left, top, right, bottom. Use warnings for darkness, blur, obstruction or distance that
@@ -69,6 +61,7 @@ class Finding(BaseModel):
     bbox_xyxy: Box
     state: Literal["detected", "uncertain"]
     evidence: Description
+    scenario_id: str | None = None
 
 
 class Warning(BaseModel):
@@ -101,11 +94,6 @@ class ContainerWarning(Warning):
 class ContainerResponse(ModelResponse):
     findings: Annotated[list[ContainerFinding], Field(max_length=100)]
     warnings: Annotated[list[ContainerWarning], Field(max_length=100)]
-
-
-class SingleContainerResponse(ContainerResponse):
-    findings: Annotated[list[ContainerFinding], Field(max_length=1)]
-    warnings: Annotated[list[ContainerWarning], Field(max_length=1)]
 
 
 CONTAINER_PROMPT = """Check whether an outdoor waste container visibly overflows. Inspect the rim.
@@ -142,52 +130,61 @@ def engine_endpoint():
     return url.rstrip("/") + "/v1/chat/completions"
 
 
-def ask_engine(endpoint, image, timeout, *, agents=None, recent_precipitation=False, single_container=False,
-               prompt=None, response_model=None):
+def ask_engine(endpoint, image, timeout, *, agents=None, recent_precipitation=False,
+               prompt=None, response_model=None, zone=None, frost=False, earlier=None):
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=92)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     research_profile = response_model is not None
-    container_only = not research_profile and agents is not None and tuple(agents) == ("overflowing_container",)
     if not research_profile:
-        response_model = (SingleContainerResponse if single_container else ContainerResponse) if container_only else ModelResponse
+        response_model = ModelResponse
     schema = response_model.model_json_schema()
     prompt = prompt or PROMPT
-    if not research_profile and not container_only:
-        schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = (
-            list(agents) if agents is not None else sorted(DEFAULT_AGENTS)
-        )
-    if container_only:
-        prompt = CONTAINER_PROMPT
-        if single_container:
-            prompt += "\nReport at most one finding. If waste is inside the rim, return empty arrays."
-    elif agents is not None and not research_profile:
-        rules = "\n".join(f"{name}: {EVENT_AGENTS[name].visual_rule}" for name in agents)
-        prompt = (
-            f"Inspect this camera image for these configured events only. Describe visible evidence in Russian.\n{rules}\n"
-            "Use detected for clear evidence and uncertain for ambiguous evidence. Give integer boxes from 0 to 1000 "
-            "as left, top, right, bottom. Warn when blur, darkness, obstruction or distance prevents assessing "
-            "the configured events. Use empty arrays when there is no relevant evidence and the area is readable. "
-            "Return findings and warnings arrays."
+    use_catalog = not research_profile
+    if use_catalog:
+        allowed = ACTIVE_FAMILIES.intersection(agents) if agents is not None else ACTIVE_FAMILIES
+        scenarios = available_scenarios(allowed, zone=zone, frost=frost, sequence=earlier is not None)
+        if not scenarios:
+            return ModelResponse(findings=[], warnings=[])
+        definition = schema["$defs"]["Finding"]
+        definition["properties"]["class_id"]["enum"] = sorted(allowed)
+        definition["properties"]["scenario_id"] = {"type": "string", "enum": list(scenarios)}
+        definition["required"].append("scenario_id")
+    if use_catalog:
+        rules = "\n".join(f"{name}: {item.family} — {item.evidence}" for name, item in scenarios.items())
+        prompt += (
+            f"\nAllowed scenarios (scenario_id: class_id — required evidence):\n{rules}\n"
+            "Use exactly one listed scenario_id for each finding. If none matches, leave findings empty. "
+            "Wet asphalt and reflections alone are not flooding or visible ice. "
+            "For ice_15 describe visible moisture and return uncertain. "
+            "Do not infer when or why a storm object moved, or whether anyone changed course from a single image."
         )
     if recent_precipitation:
         prompt = (
             "Weather data reports recent precipitation near this location. Check for visually evident standing water first. "
             "Weather is context only. Keep all other allowed classes and require visible evidence.\n"
         ) + prompt
-    if not container_only:
+    if use_catalog:
         prompt += "\nKeep every evidence and warning to one short sentence in Russian."
+    messages = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}}]
+    if earlier is not None:
+        before = io.BytesIO()
+        earlier.save(before, format="JPEG", quality=86)
+        messages.insert(0, {"type": "image_url", "image_url": {
+            "url": "data:image/jpeg;base64," + base64.b64encode(before.getvalue()).decode("ascii"),
+        }})
+        prompt += ("\nImage 1 is the earlier view. Image 2 is the current view of the same camera zone. "
+                   "For a sequence scenario require a visible change between the two views. "
+                   "Report the box in image 2 and use uncertain for sequence findings.")
+    messages.append({"type": "text", "text": prompt})
     data = {
         "model": "focus",
-        "messages": [{"role": "user", "content": [
-            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}},
-            {"type": "text", "text": prompt},
-        ]}],
+        "messages": [{"role": "user", "content": messages}],
         "response_format": {"type": "json_schema", "json_schema": {
             "name": "focus_vision", "strict": True, "schema": schema,
         }},
         "temperature": 0,
-        "max_tokens": 220 if single_container else 512 if container_only else 1024,
+        "max_tokens": 1024,
         "stream": False,
     }
     headers = {"Content-Type": "application/json"}
@@ -264,6 +261,14 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75, prompt=None, 
         raise AnalysisError("frame_unreadable", "Unable to decode the input frame") from None
 
     zone_agents = json.loads(os.environ["FOCUS_ZONE_AGENTS"]) if "FOCUS_ZONE_AGENTS" in os.environ else None
+    before = None
+    if response_model is None and (previous := os.environ.get("FOCUS_VISION_PREVIOUS")):
+        try:
+            with Image.open(previous) as source:
+                if source.size == frame.size:
+                    before = source.convert("RGB")
+        except (OSError, ValueError, Image.DecompressionBombError):
+            pass
     configured_edge = {"384": 384, "512": 512}.get(os.environ.get("FOCUS_VISION_EDGE"), FAST_IMAGE_EDGE)
     edge = DETAILED_IMAGE_EDGE if os.environ.get("FOCUS_VISION_DETAILED") == "1" else configured_edge
     recent_precipitation = os.environ.get("FOCUS_VISION_RAIN") == "1"
@@ -273,42 +278,46 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75, prompt=None, 
         areas.sort(key=lambda area: "fire_smoke" not in zone_agents.get(area[0] or "", ()))
     for zone_id, crop in areas:
         active = zone_agents.get(zone_id or "", ()) if zone_agents is not None else agents
-        if active is not None and not active:
+        allowed = DEFAULT_AGENTS if active is None else ACTIVE_FAMILIES.intersection(active)
+        if response_model is None and not allowed:
             continue
         image = frame.crop(crop)
-        allowed = DEFAULT_AGENTS if active is None else frozenset(active)
-        if zone_agents is None and "overflowing_container" in allowed and measure(image)[1]:
-            warnings.append({"reason_code": "blurred", "reason": "Зона контейнера размыта.",
-                             "bbox_xyxy": list(crop) if zone_id else None, "zone_id": zone_id})
-            allowed = allowed - {"overflowing_container"}
-            if not allowed:
-                continue
-            active = sorted(allowed)
         image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         if image.convert("L").getextrema()[1] <= NEAR_BLACK_LUMINANCE:
-            if "overflowing_container" not in allowed:
-                warnings.append({"reason_code": "dark", "reason": "Участок почти полностью тёмный.",
-                                 "bbox_xyxy": list(crop) if zone_id is not None else None, "zone_id": zone_id})
-                continue
-            active = ("overflowing_container",)
+            warnings.append({"reason_code": "dark", "reason": "Участок почти полностью тёмный.",
+                             "bbox_xyxy": list(crop) if zone_id is not None else None, "zone_id": zone_id})
+            continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AnalysisError("analysis_timeout", "Frame analysis exceeded its deadline")
-        scopes = {"agents": tuple(sorted(active))} if active is not None else {}
+        scopes = {"agents": tuple(sorted(allowed))}
         if response_model is not None:
             scopes = {"prompt": prompt, "response_model": response_model}
-        if recent_precipitation and (active is None or "flooding" in active):
+        else:
+            scopes.update(zone=zone_id, frost=os.environ.get("FOCUS_VISION_FROST") == "1")
+            if before is not None and {"flooding", "road_ice"}.intersection(allowed):
+                earlier = before.crop(crop)
+                earlier.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+                scopes["earlier"] = earlier
+        if recent_precipitation and "flooding" in allowed:
             scopes["recent_precipitation"] = True
-        try:
-            result = ask_engine(endpoint, image, remaining, **scopes)
-        except TruncatedResponse:
-            remaining = deadline - time.monotonic()
-            if scopes.get("agents") != ("overflowing_container",) or remaining <= 0:
-                raise
-            result = ask_engine(endpoint, image, remaining, **scopes, single_container=True)
+        result = ask_engine(endpoint, image, remaining, **scopes)
         for finding in result.findings:
+            if response_model is None:
+                options = available_scenarios(allowed, zone=zone_id,
+                                              frost=os.environ.get("FOCUS_VISION_FROST") == "1",
+                                              sequence=scopes.get("earlier") is not None)
+                scenario = options.get(finding.scenario_id)
+                if not scenario or scenario.family != finding.class_id:
+                    if finding.class_id in allowed:
+                        warnings.append({"reason_code": "insufficient_view",
+                                         "reason": "Модель не смогла сопоставить признак со сценарием.",
+                                         "zone_id": zone_id, "bbox_xyxy": None})
+                    continue
             item = finding.model_dump()
             item.update(bbox_xyxy=to_pixels(finding.bbox_xyxy, crop), zone_id=zone_id)
+            if response_model is None and (finding.scenario_id == "ice_15" or scenario.context == "sequence"):
+                item["state"] = "uncertain"
             if finding.class_id == "flooding" and finding.state == "detected" and (
                 not WATER_EVIDENCE.search(finding.evidence) or NO_WATER_EVIDENCE.search(finding.evidence)
             ):

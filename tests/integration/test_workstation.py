@@ -68,6 +68,40 @@ def wait_job(api, job_id):
     pytest.fail("Analysis job did not complete")
 
 
+def test_tree_and_wire_use_one_ticket_and_two_routes(tmp_path, payload, monkeypatch):
+    profile = tmp_path / "combined"
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
+    app = create_app(profile, payload, "integration-token", mock=True, direct_mail=True)
+    with TestClient(app, headers=HEADERS) as api:
+        frame_id = upload(api, payload, "27-tree-and-wire", camera="demo-tree-wire")
+        assert wait_job(api, submit(api, frame_id))["status"] == "done"
+        incident, = api.get(API + "/incidents").json()
+        assert incident["class_id"] == "fallen_tree" and incident["observations"] == 1
+        assert len({route["task"] for route in incident["dispatch"]["deliveries"]}) == 2
+        route = f"{API}/incidents/{incident['id']}"
+        detail = api.get(route).json()
+        assert {item["class_id"] for item in detail["findings"]} == {"fallen_tree", "hanging_wire"}
+        until = time.monotonic() + 6
+        while time.monotonic() < until and api.get(route).json()["dispatch"]["phase"] != "sent":
+            time.sleep(0.05)
+        assert api.get(route).json()["dispatch"]["phase"] == "sent"
+        store = Store(profile)
+        assert not store.control_tickets(30)
+        with store.connect(write=True) as db:
+            db.execute("UPDATE incident_event SET at=? WHERE action='dispatch_sent'", (CAPTURE,))
+        assert [row["incident_id"] for row in store.control_tickets(30)] == [incident["id"]]
+        assert api.post(route + "/dispatch", json={"action": "dispatch_accept"}).is_success
+        assert api.post(route + "/dispatch", json={"action": "dispatch_check"}).is_success
+        while time.monotonic() < until:
+            closed = api.get(route).json()
+            if closed["status"] == "closed":
+                assert closed["after_frame_id"] and closed["closed_at"]
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("Control frame did not close the combined demo incident")
+
+
 def test_direct_dispatch_sends_each_route_and_closes_with_control_frame(tmp_path, payload, monkeypatch):
     profile = tmp_path / "direct"
     monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
@@ -83,25 +117,24 @@ def test_direct_dispatch_sends_each_route_and_closes_with_control_frame(tmp_path
         pytest.fail(f"{phase} not reached: {incident['dispatch']}")
 
     with TestClient(app, headers=HEADERS) as api:
-        for name in ("01-open-manhole", "05-container"):
+        for name in ("27-tree-and-wire", "15-road-ice"):
             assert wait_job(api, submit(api, upload(api, payload, name)))["status"] == "done"
         incidents = {row["class_id"]: row for row in api.get(API + "/incidents").json()}
-        container = f'/incidents/{incidents["overflowing_container"]["id"]}'
-        manhole = f'/incidents/{incidents["open_manhole"]["id"]}'
+        container = f'/incidents/{incidents["road_ice"]["id"]}'
+        manhole = f'/incidents/{incidents["fallen_tree"]["id"]}'
         sent = wait_phase(api, container, "sent")
         wait_phase(api, manhole, "sent")
         mails = [BytesParser(policy=policy.default).parsebytes(path.read_bytes())
                  for path in (profile / "test-inbox").glob("*.eml")]
         assert len(mails) == 3
         assert all(str(mail["To"]) == "our-test@example.invalid" for mail in mails)
-        assert any("МКУ «ГДСР»" in str(mail["Subject"]) for mail in mails)
-        assert any("Владелец инженерной сети" in str(mail["Subject"]) for mail in mails)
-        waste = next(mail for mail in mails if "ЕСОО" in str(mail["Subject"]))
-        assert "Отходы выступают" in waste.get_body().get_content()
+        assert any("Дорожная служба" in str(mail["Subject"]) for mail in mails)
+        assert any("ЕДДС" in str(mail["Subject"]) for mail in mails)
+        waste = next(mail for mail in mails if "Возможный гололёд" in str(mail["Subject"]))
+        assert "Наледь на одной полосе" in waste.get_body().get_content()
         assert next(waste.iter_attachments()).get_content_type() == "image/jpeg"
         delivery = sent["dispatch"]["deliveries"][0]
-        assert (datetime.fromisoformat(delivery["deadline"]) -
-                datetime.fromisoformat(delivery["sent_at"])).total_seconds() == 3600
+        assert delivery["sent_at"] and delivery["deadline"] is None
         assert api.patch(API + container, json={"action": "confirm"}).status_code == 409
         route = API + container + "/dispatch"
         assert api.post(route, json={"action": "dispatch_check"}).status_code == 409
@@ -138,8 +171,8 @@ def test_mailbox_tracks_only_operator_exceptions_and_service_replies(tmp_path, p
         assert api.get(API + "/review-items").json() == []
         assert api.get(API + "/cameras").json()[0]["image_quality"] == "waiting"
 
-        assert analyze(api, "09-alert-fire")["frame_status"] == "findings_present"
-        fire = wait_mail(api, lambda row: row["class_id"] == "fire_smoke" and row["sent_at"])
+        assert analyze(api, "21-hanging-wire")["frame_status"] == "findings_present"
+        fire = wait_mail(api, lambda row: row["class_id"] == "hanging_wire" and row["sent_at"])
         assert (fire["state"], fire["priority"], fire["service"], fire["issue"]) == ("Отправлено", "urgent", "ЕДДС", None)
         emergency_done = api.post(API + f'/mail/{fire["id"]}/reply', json={
             "action": "done", "text": "Экстренная служба завершила работы.", "reference": "TEST-FIRE",
@@ -147,14 +180,14 @@ def test_mailbox_tracks_only_operator_exceptions_and_service_replies(tmp_path, p
         assert emergency_done["completed_at"] and emergency_done["issue"] is None
         assert api.get(API + "/cameras").json()[0]["image_quality"] == "available"
 
-        analyze(api, "05-container", "demo-unmapped")
-        no_route = wait_mail(api, lambda row: row["class_id"] == "overflowing_container")
+        analyze(api, "15-road-ice", "demo-unmapped")
+        no_route = wait_mail(api, lambda row: row["class_id"] == "road_ice")
         assert no_route["issue"] == "Уточнить службу" and no_route["sent_at"] is None
         route = f'/incidents/{no_route["incident_id"]}'
         options = api.get(API + route + "/routes").json()
-        index = next(item["index"] for item in options if item["service"] == "«ЕСОО»")
+        index = next(item["index"] for item in options if item["service"] == "Дорожная служба · демо")
         assert api.post(API + route + "/route", json={"index": index}).is_success
-        row = wait_mail(api, lambda row: row["class_id"] == "overflowing_container" and row["sent_at"])
+        row = wait_mail(api, lambda row: row["class_id"] == "road_ice" and row["sent_at"])
         assert row["issue"] is None
         initial = row["sent_at"]
         mail = f'/mail/{row["id"]}'
@@ -164,8 +197,8 @@ def test_mailbox_tracks_only_operator_exceptions_and_service_replies(tmp_path, p
         assert len(confirmed["replies"]) == 1
         assert confirmed["replies"][0]["reference"] == "TEST-42"
         assert confirmed["sent_at"] == initial and confirmed["state"] == "Обработано"
-        assert "Отходы выступают" in confirmed["body"]
-        done = {"action": "done", "text": "Контейнер опустошён.", "reference": "TEST-42"}
+        assert "Наледь на одной полосе" in confirmed["body"]
+        done = {"action": "done", "text": "Наледь устранена.", "reference": "TEST-42"}
         assert api.post(API + mail + "/reply", json=done).is_success
         closed = wait_mail(api, lambda row: row["id"] == confirmed["id"] and row["completed_at"])
         assert closed["sent_at"] == initial and closed["after_frame_id"]
@@ -175,7 +208,7 @@ def test_dispatch_accepts_visible_evidence_next_to_an_unreadable_zone(tmp_path, 
     async def frame_with_partial_visibility(*_args, **_kwargs):
         return VisionResult.model_validate({
             "frame_status": "insufficient_view",
-            "findings": [{"class_id": "open_manhole", "state": "detected", "evidence": "На дороге открыт люк.",
+            "findings": [{"class_id": "flooding", "scenario_id": "water_01", "state": "detected", "evidence": "На полосе вода.",
                           "zone_id": "road", "bbox_xyxy": [5, 5, 25, 25]}],
             "warnings": [{"reason_code": "blurred", "reason": "Площадка размыта.",
                           "zone_id": "bin", "bbox_xyxy": [80, 5, 120, 25]}],
@@ -185,9 +218,9 @@ def test_dispatch_accepts_visible_evidence_next_to_an_unreadable_zone(tmp_path, 
     monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
     app = create_app(tmp_path / "partial-view", payload, "integration-token", mock=True, direct_mail=True)
     with TestClient(app, headers=HEADERS) as api:
-        assert wait_job(api, submit(api, upload(api, payload, "01-open-manhole")))["status"] == "done"
+        assert wait_job(api, submit(api, upload(api, payload, "02-flooding")))["status"] == "done"
         assert len(api.get(API + "/incidents").json()) == 1
-        assert len(api.get(API + "/mail").json()) == 2
+        assert len(api.get(API + "/mail").json()) == 1
         assert api.get(API + "/review-items").json() == []
 
 
@@ -203,7 +236,7 @@ def test_camera_routes_enabled_agents_and_keeps_unscoped_imports(tmp_path, paylo
         unscoped = wait_job(api, submit(api, upload(api, payload, "05-container", camera=None)))
     assert [item["class_id"] for item in routed["result"]["findings"]] == ["flooding"]
     assert disabled["result"] == {"frame_status": "no_findings", "findings": [], "warnings": []}
-    assert [item["class_id"] for item in unscoped["result"]["findings"]] == ["overflowing_container"]
+    assert unscoped["result"]["frame_status"] == "no_findings"
 
 
 @pytest.mark.parametrize("status, exit_code", [("ready", 0), ("unavailable", 1)])
@@ -275,7 +308,7 @@ def test_operator_flow_merges_splits_and_survives_restart(tmp_path, payload):
         assert moved["observations"] == 1
         assert moved["evidence_finding_id"] != confirmed["evidence_finding_id"]
         assert moved["split_incident_id"]
-        patch(api, incident_id, "edit", class_id="road_damage", location={"latitude": 54.71, "longitude": 20.5})
+        patch(api, incident_id, "edit", class_id="road_ice", location={"latitude": 54.71, "longitude": 20.5})
         patch(api, incident_id, "assign", service="Дорожная служба")
         patch(api, incident_id, "close", comment="Устранено")
         rejected = patch(api, moved["split_incident_id"], "reject")
@@ -293,17 +326,15 @@ def test_operator_flow_merges_splits_and_survives_restart(tmp_path, payload):
 
 
 @pytest.mark.parametrize("name, expected", [
-    ("01-open-manhole", "open_manhole"),
+    ("01-open-manhole", "no_findings"),
     ("02-flooding", "flooding"),
-    ("05-container", "overflowing_container"),
-    ("06-road-damage", "road_damage"),
+    ("05-container", "no_findings"),
+    ("06-road-damage", "no_findings"),
     ("07-clear", "no_findings"),
     ("08-poor-visibility", "insufficient_view"),
-    ("09-alert-fire", "fire_smoke"),
-    ("10-crossing-first", "informal_crossing"),
-    ("11-crossing-second", "informal_crossing"),
-    ("12-one-dark-lamp", "streetlight_outage"),
-    ("13-dark-lamp-row", "streetlight_outage"),
+    ("21-hanging-wire", "hanging_wire"),
+    ("12-one-dark-lamp", "no_findings"),
+    ("13-dark-lamp-row", "no_findings"),
 ])
 def test_mock_fixture_results(tmp_path, payload, name, expected):
     with client(tmp_path / "profile", payload) as api:
@@ -316,7 +347,7 @@ def test_mock_fixture_results(tmp_path, payload, name, expected):
             assert api.get(API + "/incidents").json()[0]["location"] is None
 
 
-def test_conditional_demo_storm_and_container_quality(tmp_path, payload):
+def test_conditional_demo_storm_and_visibility(tmp_path, payload):
     def analyze(api, case, camera):
         frame = upload(api, payload, case, camera=camera)
         return wait_job(api, submit(api, frame))["result"]
@@ -332,17 +363,17 @@ def test_conditional_demo_storm_and_container_quality(tmp_path, payload):
         assert "fallen_tree" not in cameras["demo-calm"]["active_checks"]
         assert analyze(api, "15-road-ice", "demo-storm")["findings"][0]["class_id"] == "road_ice"
         assert not analyze(api, "15-road-ice", "demo-calm")["findings"]
-        assert analyze(api, "17-night-container", "demo-calm")["findings"][0]["class_id"] == "overflowing_container"
+        assert not analyze(api, "17-night-container", "demo-calm")["findings"]
         blurry = analyze(api, "16-blurred-container", "demo-calm")
         assert blurry["frame_status"] == "insufficient_view"
         assert blurry["warnings"][0]["reason_code"] == "blurred"
         assert not blurry["findings"]
 
 
-def test_urgent_card_requires_closure_evidence_and_keeps_after_photo(tmp_path, payload):
+def test_urgent_card_keeps_after_photo_when_closed(tmp_path, payload):
     profile = tmp_path / "profile"
     with client(profile, payload) as api:
-        original = upload(api, payload, "09-alert-fire")
+        original = upload(api, payload, "21-hanging-wire")
         assert wait_job(api, submit(api, original))["status"] == "done"
         incident_id = api.get(API + "/incidents").json()[0]["id"]
         patch(api, incident_id, "confirm")
@@ -351,8 +382,6 @@ def test_urgent_card_requires_closure_evidence_and_keeps_after_photo(tmp_path, p
         in_progress = patch(api, incident_id, "assign", service="ЕДДС")
         assert in_progress["status"] == "assigned" and in_progress["service"] == "ЕДДС"
         assert api.get(API + "/incidents", params={"status": "assigned"}).json()[0]["id"] == incident_id
-        denied = api.patch(API + f"/incidents/{incident_id}", json={"action": "close"})
-        assert denied.status_code == 409, denied.text
         denied = api.patch(API + f"/incidents/{incident_id}",
                            json={"action": "attach_after", "frame_id": original})
         assert denied.status_code == 409, denied.text
@@ -408,22 +437,21 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
                 window.show()
                 wait_for(lambda: window.camera_choice.count() > 1 and window.backend_status == "ready")
                 window.camera_choice.setCurrentIndex(1)
-                window.add_files([payload / "demo" / "09-alert-fire.png"])
+                window.add_files([payload / "demo" / "21-hanging-wire.png"])
                 window.import_list.setCurrentRow(0)
                 window.analyze_button.click()
-                wait_for(lambda: any(row.get("class_id") == "fire_smoke" for row in window.incidents.values()))
+                wait_for(lambda: any(row.get("class_id") == "hanging_wire" for row in window.incidents.values()))
                 assert "Тестовый режим" in window.health.text()
                 window.mail_fixtures.click()
                 window.analyze_button.click()
-                wait_for(lambda: any(row.get("class_id") == "overflowing_container"
+                wait_for(lambda: any(row.get("class_id") == "road_ice"
                                      and (row.get("dispatch") or {}).get("phase") == "sent"
                                      for row in window.incidents.values()))
                 container_id = next(key for key, row in window.incidents.items()
-                                    if row["class_id"] == "overflowing_container")
+                                    if row["class_id"] == "road_ice")
                 window.select_on_map(container_id)
                 wait_for(lambda: window.action.findData("dispatch_accept") >= 0)
                 assert "С отправки " in window.dispatch_info.text()
-                assert "Осталось " in window.dispatch_info.text()
                 assert window.action.findData("assign") == -1
                 window.action.setCurrentIndex(window.action.findData("dispatch_accept"))
                 window.apply_action.click()
@@ -433,9 +461,9 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
                 wait_for(lambda: "Завершено" in window.detail_info.text())
                 assert "После работ" in [window.evidence.itemText(i) for i in range(window.evidence.count())]
                 window.tabs.setCurrentWidget(window.mailbox)
-                wait_for(lambda: window.mailbox.list.count() == 4)
-                window.mailbox.search.setText("ЕСОО")
-                wait_for(lambda: window.mailbox.list.count() == 1 and "Отходы выступают" in window.mailbox.body.toPlainText())
+                wait_for(lambda: window.mailbox.list.count() == 5)
+                window.mailbox.search.setText("Возможный гололёд")
+                wait_for(lambda: window.mailbox.list.count() == 1 and "Наледь на одной полосе" in window.mailbox.body.toPlainText())
                 assert "С отправки " in window.mailbox.clock.text()
                 assert window.mailbox.photos.findText("Кадр после работ") >= 0
                 window.mailbox.folder.setCurrentIndex(window.mailbox.folder.findData("attention"))

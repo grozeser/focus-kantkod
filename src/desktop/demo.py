@@ -269,10 +269,10 @@ class DemoApi(QObject):
         for index, quality in enumerate((0.58, 0.96, 0.77)):
             moment = (now - timedelta(seconds=2 - index)).isoformat(timespec="seconds")
             frame_id = self.scenario_frame(f"{batch}-fire-{index}", "demo-01", 4, moment)
-            finding = {"class_id": "fire_smoke", "bbox_xyxy": [570 + index * 6, 210, 744, 472],
-                       "state": "detected", "evidence": "Учебный сигнал: видимый дым."}
+            finding = {"class_id": "hanging_wire", "bbox_xyxy": [570 + index * 6, 210, 744, 472],
+                       "state": "detected", "evidence": "Учебный сигнал: провисший провод."}
             result = self.receive_observation({
-                **site, "camera_id": "demo-01", "class_id": "fire_smoke",
+                **site, "camera_id": "demo-01", "class_id": "hanging_wire",
                 "captured_at": moment, "frame_id": frame_id, "quality": quality,
                 "findings": [finding], "description": "Синтетический сценарий · три сигнала с одной камеры.",
             })
@@ -290,7 +290,7 @@ class DemoApi(QObject):
                 continue
             date = (now - timedelta(days=offset, minutes=6)).isoformat(timespec="seconds")
             incidents[event] = {
-                **site, "id": event, "camera_id": "demo-01", "class_id": "road_damage",
+                **site, "id": event, "camera_id": "demo-01", "class_id": "wind_damage",
                 "status": "closed", "first_seen_at": date, "last_seen_at": date,
                 "frame_id": "sample-4", "findings": [], "history": [],
                 "description": "Демонстрационная запись для отчёта.",

@@ -8,10 +8,10 @@ from src.backend.models import Camera
 
 def test_scheduled_regions_weather_and_change(tmp_path):
     camera = Camera.model_validate({
-        "id": "yard", "name": "Тест", "agents": ["open_manhole", "flooding"],
+        "id": "yard", "name": "Тест", "agents": ["fallen_tree", "flooding"],
         "zones": {"cover": [0, 0, 40, 40], "low": [40, 0, 80, 40]},
         "scheduled_agents": {
-            "open_manhole": {"zones": ["cover"], "interval_seconds": 600},
+            "fallen_tree": {"zones": ["cover"], "interval_seconds": 600},
             "flooding": {"zones": ["low"], "interval_seconds": 600, "boosted_interval_seconds": 30},
         },
     })
@@ -28,12 +28,12 @@ def test_scheduled_regions_weather_and_change(tmp_path):
             planner.completed(camera, plan)
         return {zone: sorted(agents) for zone, agents in plan.scopes.items() if agents}
 
-    expected = {"cover": ["open_manhole"], "low": ["flooding"]}
+    expected = {"cover": ["fallen_tree"], "low": ["flooding"]}
     assert run(0, complete=False) == expected
     assert run(1) == expected
     assert run(35) == {}
     assert run(36, boost=True) == {"low": ["flooding"]}
     image.paste("white", (0, 0, 40, 40))
     image.save(frame)
-    assert run(37) == {"cover": ["open_manhole"]}
-    assert run(38, manual=True)["low"] == ["flooding", "open_manhole"]
+    assert run(37) == {}
+    assert run(38, manual=True)["low"] == ["fallen_tree", "flooding"]

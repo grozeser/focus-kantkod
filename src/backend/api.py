@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Request, Security, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -23,12 +23,13 @@ from pydantic import AwareDatetime, TypeAdapter, ValidationError
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 from src.vision.adapter import AnalysisError as VisionAnalysisError
 from src.vision.agents import DEFAULT_AGENTS
+from src.vision.catalog import ACTIVE_FAMILIES
 
-from .capture import CameraMonitor, RtspDecoder
+from .capture import CameraMonitor, RtspDecoder, valid_rtsp
 from .check_plan import AnalysisPlanner
 from .dispatch import Dispatch
 from .models import (
-    API_VERSION, EMERGENCY_CLASSES, ApiError, Camera, CameraPatch, CameraState, CaptionRequest, CaptionTranslation,
+    API_VERSION, EMERGENCY_CLASSES, ApiError, Camera, CameraCreate, CameraPatch, CameraState, CaptionRequest, CaptionTranslation,
     CaptureReceipt, CaptureStatus, ClassId, DispatchAction, Frame,
     FrameReceipt, Health, Incident, IncidentPatch, IncidentSummary, Job, JobReceipt, JobRequest,
     MailReply, MailRoute, Reason, ReviewItem, ReviewPatch, Status, VisionResult,
@@ -111,9 +112,11 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
             zones = json.loads(frame["zones"] or "{}")
             observed = frame["captured_at"] or frame["received_at"]
             captured = datetime.fromisoformat(observed) if observed else None
-            if runtime.mock and frame["filename"] == "18-empty-container.png" and store.is_control_job(frame["job_id"]):
-                result = await runtime.analyze(image_path, zones, width, height, agents={"overflowing_container"})
-                finish(frame, result, checked={"overflowing_container"})
+            demo_control = store.control_for_job(frame["job_id"]) if runtime.mock else None
+            if demo_control:
+                scope = store.control_classes(demo_control)
+                result = await runtime.analyze(image_path, zones, width, height, agents=scope)
+                finish(frame, result, checked=scope)
             elif camera is not None and (camera.conditional_checks or camera.scheduled_agents):
                 manual = not frame["automatic"] and (not runtime.mock or not camera.conditional_checks
                                                      or frame["received_at"] is not None)
@@ -121,8 +124,13 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
                     planner.plan, image_path, camera, zones, manual=manual, captured=captured,
                 )
                 if any(plan.scopes.values()):
+                    previous = (store.previous_camera_image(frame, captured)
+                                if captured and not runtime.mock and any(
+                                    scope & {"flooding", "road_ice"} for scope in plan.scopes.values()
+                                ) else None)
                     result = await runtime.analyze(image_path, zones, width, height, agents_by_zone=plan.scopes,
-                                                   recent_precipitation=plan.recent_rain)
+                                                   recent_precipitation=plan.recent_rain, frost=plan.frost,
+                                                   previous=previous)
                     if plan.warnings:
                         result = result.model_copy(update={
                             "warnings": [*result.warnings, *plan.warnings][:100],
@@ -139,12 +147,16 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
             else:
                 agents = camera.agents if camera is not None else None
                 scopes = {"agents": agents} if agents is not None else {}
-                if camera and captured and (agents is None or "flooding" in agents):
+                if camera and captured and (agents is None or {"flooding", "road_ice"} & agents):
                     context = await asyncio.to_thread(planner.context, camera, datetime.now(timezone.utc), captured)
                     if context.recent_rain:
                         scopes["recent_precipitation"] = True
+                    if context.conditions.frost_risk or context.conditions.thaw_refreeze:
+                        scopes["frost"] = True
+                    if not runtime.mock:
+                        scopes["previous"] = store.previous_camera_image(frame, captured)
                 result = await runtime.analyze(image_path, zones, width, height, **scopes)
-                finish(frame, result, checked=agents if agents is not None else DEFAULT_AGENTS)
+                finish(frame, result, checked=ACTIVE_FAMILIES.intersection(agents) if agents is not None else DEFAULT_AGENTS)
         except (AnalysisError, VisionAnalysisError) as exc:
             store.fail(frame["job_id"], exc.code)
         except StoreError:
@@ -158,7 +170,7 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
 
 
 def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysis_timeout=90,
-               ffmpeg: Path | None = None, direct_mail=False, detailed_vision=False):
+               ffmpeg: Path | None = None, direct_mail=False, detailed_vision=False, seed_demo=False):
     if not token:
         raise ValueError("Session token is required")
     store = Store(data_dir)
@@ -173,6 +185,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     monitor = CameraMonitor(store, RtspDecoder(ffmpeg or bundled_decoder), image_dimensions)
     planner = AnalysisPlanner(mock=mock)
     configured = {}
+    priority_cameras = []
     dispatch = None
 
     def camera_view(row):
@@ -200,6 +213,16 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                 raise RuntimeError("Invalid cameras.json") from None
             monitor.load_sources(cameras)
             store.initialize(cameras)
+            if mock and seed_demo and not (data_dir / ".defense-demo").exists():
+                for filename, camera_id in (("14-fallen-tree.png", "demo-1"), ("27-tree-and-wire.png", "demo-tree-wire"),
+                                             ("15-road-ice.png", "demo-1"), ("02-flooding.png", "demo-1")):
+                    source = payload / "demo" / filename
+                    if source.is_file() and any(item.id == camera_id for item in cameras):
+                        extension, width, height = image_dimensions(source)
+                        frame = store.put_frame(source, extension, filename, camera_id, None, width, height,
+                                                preserve_source=True)
+                        store.submit(frame)
+                (data_dir / ".defense-demo").touch()
             for camera in store.cameras():
                 camera_id = camera["id"]
                 if camera_id in monitor.invalid_sources:
@@ -208,10 +231,10 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                     store.connection(camera_id, "unavailable", "camera_source_unconfigured")
             runtime.start()
             configured.update({camera.id: camera for camera in cameras})
-            priority_cameras = [
+            priority_cameras.extend(
                 camera.id for camera in cameras if (camera.conditional_checks or camera.scheduled_agents)
                 and EMERGENCY_CLASSES.intersection(camera.agents or camera.scheduled_agents or DEFAULT_AGENTS)
-            ]
+            )
             workers = work_queue(store, runtime, configured, planner, priority_cameras), monitor.run()
             tasks = [asyncio.create_task(worker) for worker in workers]
             if dispatch:
@@ -280,6 +303,43 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     def cameras():
         return [camera_view(row) for row in store.cameras()]
 
+    @router.post("/cameras", response_model=CameraState, status_code=201,
+                 responses={409: {"model": ApiError}, 422: {"model": ApiError}})
+    async def create_camera(request: CameraCreate):
+        if not valid_rtsp(request.rtsp_url.get_secret_value()):
+            raise StoreError("invalid_rtsp_source")
+        name = request.name.strip()
+        agents = ACTIVE_FAMILIES.intersection(request.agents)
+        if not name or not agents:
+            raise StoreError("invalid_request")
+        values = request.model_dump()
+        values.update(name=name, agents=agents)
+        camera = Camera(id=uuid4().hex, conditional_checks=True, weather_location=request.location, **values)
+        rows = []
+        for item in (*configured.values(), camera):
+            raw = item.model_dump(mode="json", exclude_none=True)
+            if item.rtsp_url:
+                raw["rtsp_url"] = item.rtsp_url.get_secret_value()
+            rows.append(raw)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=data_dir, delete=False) as stream:
+            target = Path(stream.name)
+            try:
+                json.dump(rows, stream, ensure_ascii=False, indent=2)
+            except BaseException:
+                stream.close()
+                target.unlink(missing_ok=True)
+                raise
+        try:
+            target.replace(data_dir / "cameras.json")
+        finally:
+            target.unlink(missing_ok=True)
+        store.add_camera(camera)
+        configured[camera.id] = camera
+        monitor.load_sources([camera])
+        if agents.intersection(EMERGENCY_CLASSES):
+            priority_cameras.append(camera.id)
+        return camera_view(store.camera(camera.id))
+
     @router.patch("/cameras/{camera_id}", response_model=CameraState,
                   responses={code: {"model": ApiError} for code in (404, 409, 422)})
     async def configure_camera(camera_id: str, request: CameraPatch):
@@ -303,6 +363,8 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     @router.patch("/review-items/{review_id}", response_model=ReviewItem,
                   responses={code: {"model": ApiError} for code in (404, 409, 422)})
     def change_review(review_id: UUID, request: ReviewPatch):
+        if request.class_id is not None and request.class_id not in ACTIVE_FAMILIES:
+            raise StoreError("invalid_request")
         return store.patch_review(str(review_id), request)
 
     @router.post("/frames", status_code=201, response_model=FrameReceipt,
@@ -368,6 +430,8 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     @router.patch("/incidents/{incident_id}", response_model=Incident,
                   responses={code: {"model": ApiError} for code in (404, 409, 422)})
     def change_incident(incident_id: UUID, request: IncidentPatch):
+        if request.class_id is not None and request.class_id not in ACTIVE_FAMILIES:
+            raise StoreError("invalid_request")
         return store.patch_incident(str(incident_id), request)
 
     @router.get("/mail")

@@ -105,10 +105,10 @@ class DesktopTests(unittest.TestCase):
         for active in filters:
             active.engaged.emit()
             self.assertEqual([box for box in filters if box.property("featured")], [active])
-        crossing_tab = window.tabs.indexOf(window.crossing_report)
-        self.assertFalse(window.navigation.button(crossing_tab).icon().isNull())
-        window.navigation.button(crossing_tab).click()
-        self.assertIs(window.tabs.currentWidget(), window.crossing_report)
+        execution_tab = window.tabs.indexOf(window.execution_report)
+        self.assertFalse(window.navigation.button(execution_tab).icon().isNull())
+        window.navigation.button(execution_tab).click()
+        self.assertIs(window.tabs.currentWidget(), window.execution_report)
         window.open_settings()
         self.assertEqual(window.navigation.checkedId(), window.tabs.indexOf(window.settings_panel))
 
@@ -322,22 +322,20 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(previous[0]["count"], 1)
         self.assertEqual(previous[0]["latest"].month, 12)
 
-    def test_crossing_report_counts_only_confirmed_distinct_crossings_in_selected_month(self):
+    def test_execution_report_replaces_the_crossing_view(self):
         window = FocusWindow(self.demo, "", demo=True)
         self.addCleanup(window.close)
-        report = window.crossing_report
+        report = window.execution_report
         current = datetime.now(CITY_TIME).isoformat()
         example = {
-            "id": "crossing-1", "site_id": "site", "site_name": "Учебный участок", "camera_id": "cam",
-            "class_id": "informal_crossing", "status": "confirmed", "first_seen_at": current,
+            "id": "abc12389", "camera_id": "cam",
+            "class_id": "fallen_tree", "status": "assigned", "first_seen": current,
         }
-        report.set_records([
-            example, dict(example), {**example, "id": "crossing-2", "status": "assigned"},
-            {**example, "id": "unconfirmed", "status": "pending"},
-            {**example, "id": "lights", "class_id": "streetlight_outage"},
-        ], {"cam": "Камера"})
+        report.set_records([example], {"cam": {"area": "Учебный участок"}})
         self.assertEqual(report.table.rowCount(), 1)
-        self.assertEqual(report.table.item(0, 1).text(), "2")
+        self.assertEqual(report.table.item(0, 2).text(), "Учебный участок")
+        self.assertIn("В работе 1", report.summary.text())
+        self.assertFalse(any("Переходы" in window.tabs.tabText(i) for i in range(window.tabs.count())))
         window.open_in_progress()
         self.assertEqual(window.filter_status.currentData(), "assigned")
 
@@ -351,7 +349,8 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("! Срочно", window.alert_label.text())
         incident_id = window.alert_id
         self.assertIn("!", window.queue.item(0).text())
-        window.filter_group.setCurrentIndex(window.filter_group.findData("emergency"))
+        window.filter_group.setCurrentIndex(window.filter_group.findData("storm"))
+        window.filter_class.setCurrentIndex(window.filter_class.findData("hanging_wire"))
         wait_until(lambda: any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         self.assertEqual(window.queue.count(), 1)
         self.assertEqual(window.current_id, incident_id)
