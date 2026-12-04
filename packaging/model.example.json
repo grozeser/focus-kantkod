@@ -1,0 +1,14 @@
+{
+  "version": "qwen3-vl-2b-team-build",
+  "image_edge": 768,
+  "engine": "llama/llama-server.exe",
+  "model": "weights/model.gguf",
+  "projector": "weights/mmproj.gguf",
+  "adapter": "src.vision.adapter:analyze",
+  "sha256": {
+    "engine": "REPLACE_WITH_SHA256",
+    "model": "REPLACE_WITH_SHA256",
+    "projector": "REPLACE_WITH_SHA256",
+    "ffmpeg": "REPLACE_WITH_SHA256"
+  }
+}

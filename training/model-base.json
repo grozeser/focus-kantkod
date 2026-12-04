@@ -1,0 +1,31 @@
+{
+  "version": "qwen3-vl-2b-base-q4-k-m-b8188",
+  "base_model": "Qwen/Qwen3-VL-2B-Instruct",
+  "base_revision": "89644892e4d85e24eaac8bacfd4f463576704203",
+  "gguf_repo": "Qwen/Qwen3-VL-2B-Instruct-GGUF",
+  "gguf_revision": "52d6c8ffea26cc873ac5ad116f8631268d7eb503",
+  "llama_cpp_revision": "36a7a6589",
+  "adapter": "src.vision.adapter:analyze",
+  "files": {
+    "engine_archive": {
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b8188/llama-b8188-bin-win-cpu-x64.zip",
+      "sha256": "416eca21b3082d2515a5bf90bcd61f95db5ebeb1cfee10aeac5d709b93b3eb1a"
+    },
+    "engine": {
+      "filename": "llama-server.exe",
+      "sha256": "cb490ac48c5179df1ad67cf177f2e19b01c4894d9268972b33144efec1feccb8"
+    },
+    "model": {
+      "filename": "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+      "sha256": "089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae"
+    },
+    "projector": {
+      "filename": "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
+      "sha256": "f9a68fabba69c3b81e153367b2c7521030b0fa8bb0de400c9599c8e6725f9c82"
+    }
+  },
+  "licenses": {
+    "model_and_projector": "Apache-2.0",
+    "llama_cpp": "MIT"
+  }
+}

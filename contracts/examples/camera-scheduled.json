@@ -1,0 +1,31 @@
+[
+  {
+    "id": "rtsp-road-demo",
+    "name": "Тестовая камера · расписание",
+    "rtsp_url": "rtsp://127.0.0.1:8554/focus",
+    "interval_seconds": 10,
+    "utc_offset_hours": 2,
+    "weather_location": {"latitude": 54.71, "longitude": 20.51},
+    "agents": ["open_manhole", "road_damage", "flooding", "fire_smoke", "informal_crossing", "streetlight_outage"],
+    "zones": {"cover": [22, 38, 65, 77], "road": [0, 27, 128, 88], "lamps": [12, 0, 110, 30]},
+    "scheduled_agents": {
+      "open_manhole": {"zones": ["cover", "road"], "interval_seconds": 300},
+      "road_damage": {"zones": ["road"], "interval_seconds": 1800},
+      "flooding": {"zones": ["road"], "interval_seconds": 600, "boosted_interval_seconds": 30},
+      "fire_smoke": {"zones": ["road"], "interval_seconds": 60},
+      "informal_crossing": {"zones": ["road"], "interval_seconds": 120},
+      "streetlight_outage": {"zones": ["lamps"], "interval_seconds": 600, "light_hours": [18, 7]}
+    }
+  },
+  {
+    "id": "rtsp-waste-demo",
+    "name": "Тестовая контейнерная площадка",
+    "rtsp_url": "rtsp://127.0.0.1:8554/containers",
+    "interval_seconds": 30,
+    "agents": ["overflowing_container"],
+    "zones": {"bin": [15, 20, 115, 86]},
+    "scheduled_agents": {
+      "overflowing_container": {"zones": ["bin"], "interval_seconds": 900}
+    }
+  }
+]

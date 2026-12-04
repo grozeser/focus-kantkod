@@ -1,0 +1,7 @@
+{
+  "frame_status": "insufficient_view",
+  "findings": [],
+  "warnings": [
+    {"reason_code": "dark", "reason": "Дорога слишком тёмная.", "zone_id": "road"}
+  ]
+}

@@ -1,0 +1,113 @@
+"""Generate original synthetic images for the deterministic API mock."""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter
+
+
+def make_demo(target: Path):
+    target.mkdir(parents=True, exist_ok=True)
+    cases = [
+        ("01-open-manhole", "open_manhole", (18, 45, 49, 65), "#241e1b"),
+        ("02-flooding", "flooding", (21, 52, 77, 68), "#4583a3"),
+        ("03-flooding-repeat", "flooding", (23, 51, 79, 69), "#568ea6"),
+        ("04-flooding-adjacent", "flooding", (86, 43, 119, 57), "#4583a3"),
+        ("05-container", "overflowing_container", (89, 21, 117, 48), "#446b46"),
+        ("06-road-damage", "road_damage", (49, 64, 85, 77), "#41372d"),
+        ("07-clear", None, None, None),
+        ("08-poor-visibility", None, None, None),
+        ("09-alert-fire", "fire_smoke", (77, 12, 118, 62), "#a65036"),
+        ("10-crossing-first", "informal_crossing", (47, 42, 59, 64), "#edcb72"),
+        ("11-crossing-second", "informal_crossing", (67, 44, 80, 68), "#dd934f"),
+        ("12-one-dark-lamp", "streetlight_outage", (36, 9, 47, 69), 1),
+        ("13-dark-lamp-row", "streetlight_outage", (78, 9, 116, 69), 2),
+        ("14-fallen-tree", "fallen_tree", (22, 38, 101, 65), "#514434"),
+        ("15-road-ice", "road_ice", (42, 63, 86, 83), "#abbacd"),
+        ("16-blurred-container", "overflowing_container", (89, 21, 117, 48), "#446b46"),
+        ("17-night-container", "overflowing_container", (89, 21, 117, 48), "#446b46"),
+        ("18-empty-container", None, None, None),
+    ]
+    fixtures = []
+    for name, class_id, box, color in cases:
+        image = Image.new("RGB", (128, 88), "#c5d0d5")
+        draw = ImageDraw.Draw(image)
+        draw.polygon([(0, 88), (40, 28), (91, 28), (128, 88)], fill="#858987")
+        draw.line([(65, 33), (62, 80)], fill="#ccd0b1", width=2)
+        if class_id == "streetlight_outage":
+            image = Image.blend(image, Image.new("RGB", image.size, "#0b111c"), 0.78)
+            draw = ImageDraw.Draw(image)
+            dark_lamps = {40} if color == 1 else {82, 105}
+            for x in (17, 40, 61, 82, 105):
+                draw.line((x, 65, x, 14, x + 7, 14), fill="#a0a9af", width=2)
+                light = "#242d35" if x in dark_lamps else "#ffda85"
+                draw.ellipse((x + 4, 12, x + 9, 16), fill=light)
+        elif class_id == "informal_crossing":
+            x, y = box[0] + 5, box[1]
+            draw.ellipse((x - 3, y, x + 3, y + 6), fill=color)
+            draw.line((x, y + 7, x, y + 14), fill=color, width=3)
+            draw.line((x - 4, y + 10, x, y + 9, x + 5, y + 11), fill=color, width=2)
+            draw.line((x - 5, y + 20, x, y + 14, x + 5, y + 19), fill=color, width=2)
+        elif class_id == "fallen_tree":
+            draw.line((25, 63, 99, 51), fill=color, width=8)
+            draw.line((73, 55, 96, 38, 92, 54, 100, 57), fill="#3c5447", width=4)
+        elif name == "18-empty-container":
+            draw.rectangle((89, 31, 116, 47), fill="#446b46")
+            draw.line((88, 31, 118, 31), fill="#314632", width=2)
+        elif box:
+            adjusted = (box[0], box[1], box[2] - 1, box[3] - 1)
+            if class_id == "overflowing_container":
+                draw.rectangle(adjusted, fill=color)
+                draw.polygon([(88, 31), (100, 19), (119, 31)], fill="#5c574a")
+            else:
+                draw.ellipse(adjusted, fill=color)
+        if name == "16-blurred-container":
+            image = image.filter(ImageFilter.GaussianBlur(radius=5))
+        elif name == "17-night-container":
+            image = Image.blend(image, Image.new("RGB", image.size, "#081118"), 0.63)
+        dark = name.endswith("visibility")
+        blurred = name == "16-blurred-container"
+        poor = dark or blurred
+        if dark:
+            image = Image.blend(image, Image.new("RGB", image.size, "#08090a"), 0.96)
+        path = target / (name + ".png")
+        image.save(path)
+        evidence = {
+            "01-open-manhole": "На проезжей части видно открытое отверстие люка.",
+            "05-container": "Отходы выступают выше края контейнера.",
+            "10-crossing-first": "Учебный кадр: пешеход переходит проезжую часть вне разметки.",
+            "11-crossing-second": "Учебный кадр: отдельное наблюдение перехода вне разметки.",
+            "12-one-dark-lamp": "Учебный кадр: один фонарь погас, соседние светятся.",
+            "13-dark-lamp-row": "Учебный кадр: два соседних фонаря погасли, другие светятся.",
+        }.get(name, "Синтетический пример для проверки API.")
+        findings = [{"class_id": class_id, "bbox_xyxy": box, "state": "detected",
+                     "evidence": evidence}] if box and not poor else []
+        fixtures.append({"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                         "result": {"frame_status": "insufficient_view" if poor else
+                                    "findings_present" if findings else "no_findings", "findings": findings,
+                                    "warnings": [{"reason_code": "blurred" if blurred else "dark",
+                                                  "reason": "Кадр размыт." if blurred else "Дорога слишком тёмная.",
+                                                  "zone_id": "scene" if blurred else "road"}]
+                                    if poor else []}})
+    (target / "expected.json").write_text(json.dumps(fixtures, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    cameras = [{"id": "demo-1", "name": "Демо · контрольная камера",
+                "location": {"latitude": 54.7104, "longitude": 20.4522},
+                "area": "Демо-участок, Калининград (условный адрес)"}]
+    cameras.append({"id": "demo-unmapped", "name": "Демо · неизвестный владелец",
+                    "location": {"latitude": 54.706, "longitude": 20.48},
+                    "area": "Учебная зона, Калининград (условный адрес)"})
+    for key, label in (("calm", "Штиль"), ("storm", "Шторм и заморозки")):
+        cameras.append({
+            "id": f"demo-{key}", "name": f"Демо · {label}",
+            "conditional_checks": True, "demo_weather": key,
+            "location": {"latitude": 54.7104, "longitude": 20.4522},
+            "agents": ["fallen_tree", "road_ice", "overflowing_container"],
+            "zones": {"scene": [0, 0, 128, 88]},
+        })
+    (target / "cameras.json").write_text(json.dumps(cameras, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    make_demo(Path(sys.argv[1]))
