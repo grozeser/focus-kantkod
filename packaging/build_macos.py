@@ -2,11 +2,10 @@ import argparse
 import subprocess
 import sys
 from pathlib import Path
-from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from make_demo import make_demo
-from python_licenses import collect
+from python_licenses import collect, write_qt_notice
 from validate_payload import validate
 
 from src.backend.runtime import payload_manifest
@@ -53,7 +52,7 @@ def main():
         payload_options, adapter = collect_payload(work, args.payload)
         licenses = work / "licenses"
         collect(licenses / "python")
-        copyfile(ROOT / "packaging" / "qt-notice.txt", licenses / "Qt-Notice.txt")
+        write_qt_notice(licenses / "Qt-Notice.txt")
         subprocess.run([
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
             "--name", "Focus", "--osx-bundle-identifier", "local.focusteam.workstation",
