@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from math import isfinite
 from pathlib import Path
 from time import monotonic
@@ -17,7 +18,7 @@ from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 from .domain import (
     ACTIONS, CATEGORIES, CLASS_CATEGORIES, CLASSES, CLOSED,
     PRIORITIES, PRIORITY_ORDER, SERVICES, STATUSES, TRANSITIONS, category, city_time, priority,
-    recommended_service,
+    incident_clock, recommended_service,
 )
 from .report import HotspotReport, fill_options
 from .monitoring import Monitoring
@@ -182,6 +183,9 @@ class FocusWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.build(maps_key, profile)
+        self.incident_clock_timer = QTimer(self)
+        self.incident_clock_timer.setInterval(1000)
+        self.incident_clock_timer.timeout.connect(self.refresh_incident_clock)
         self.refresh_data()
         self.refresh_health()
         self.health_timer = QTimer(self)
@@ -419,9 +423,15 @@ class FocusWindow(QMainWindow):
         decision_panel = QFrame(objectName="decisionPanel")
         decision_layout = QVBoxLayout(decision_panel)
         decision_layout.setContentsMargins(10, 9, 13, 8)
+        decision_header = QHBoxLayout()
+        self.incident_clock_label = text_label("", "decisionTitle")
+        self.incident_clock_label.setAccessibleName("Время с регистрации инцидента")
+        self.incident_clock_label.setToolTip("Время карточки в «Фокусе». Сроки внешней службы учитываются отдельно.")
+        decision_header.addWidget(self.incident_clock_label, 1)
         decision_title = text_label("История решений", "decisionTitle")
         decision_title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        decision_layout.addWidget(decision_title)
+        decision_header.addWidget(decision_title)
+        decision_layout.addLayout(decision_header)
         self.history = QPlainTextEdit(readOnly=True, objectName="decisionHistory")
         self.history.setAccessibleName("История решений")
         self.history.setMaximumBlockCount(100)
@@ -646,6 +656,10 @@ class FocusWindow(QMainWindow):
     def camera_name(self, key):
         return str(self.cameras.get(str(key), {}).get("name") or key or "Камера не указана")
 
+    def refresh_incident_clock(self):
+        if self.current_incident is not None:
+            self.incident_clock_label.setText(incident_clock(self.current_incident, datetime.now(timezone.utc)))
+
     def open_incident(self, row, _previous):
         self.detail_revision += 1
         revision = self.detail_revision
@@ -662,6 +676,8 @@ class FocusWindow(QMainWindow):
         self.action.clear()
         self.apply_action.setEnabled(False)
         self.current_incident = None
+        self.incident_clock_timer.stop()
+        self.incident_clock_label.clear()
         self.detail_title.setText("Загрузка карточки…" if self.current_id else "Выберите инцидент")
         self.detail_info.clear()
         self.priority_info.clear()
@@ -681,6 +697,11 @@ class FocusWindow(QMainWindow):
             return
         self.current_incident = incident
         status = incident.get("status")
+        self.refresh_incident_clock()
+        if status in CLOSED:
+            self.incident_clock_timer.stop()
+        else:
+            self.incident_clock_timer.start()
         self.detail_title.setText(CLASSES.get(incident.get("class_id"), "Инцидент"))
         info = [
             STATUSES.get(status, "Статус не указан"),
@@ -689,7 +710,7 @@ class FocusWindow(QMainWindow):
             "Последнее наблюдение " + display_time(incident.get("last_seen_at")),
         ]
         if incident.get("assigned_to"):
-            info.append("Передано в " + str(incident["assigned_to"]))
+            info.append("Назначено в «Фокусе» — " + str(incident["assigned_to"]))
         else:
             info.append("Предложенный получатель — " + recommended_service(incident))
         self.detail_info.setText(" · ".join(info))

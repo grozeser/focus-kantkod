@@ -99,6 +99,34 @@ def city_time(value):
     return dt.astimezone(CITY_TIME) if dt.tzinfo else dt.replace(tzinfo=CITY_TIME)
 
 
+def incident_clock(incident, now):
+    history = [event for event in incident.get("history") or [] if isinstance(event, dict)]
+    recorded = next((
+        city_time(event.get("at") or event.get("created_at"))
+        for event in history if event.get("action") in {"created", "split_in"}
+    ), None)
+    started = recorded or city_time(incident.get("first_seen_at"))
+    if started is None:
+        return "Время начала не зафиксировано"
+
+    status = incident.get("status")
+    label = "С регистрации" if recorded else "С первого наблюдения"
+    end = now
+    if status in CLOSED:
+        stop_action = "close" if status == "closed" else "reject"
+        end = next((
+            city_time(event.get("at") or event.get("created_at"))
+            for event in reversed(history) if event.get("action") == stop_action
+        ), None)
+        if end is None or end < started:
+            return "Время завершения не зафиксировано"
+        label = "До закрытия" if status == "closed" else "До отклонения"
+
+    minutes, seconds = divmod(max(0, int((end - started).total_seconds())), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{label} · {hours:02}:{minutes:02}:{seconds:02}"
+
+
 def period_start(period, now):
     if period == "month":
         return datetime(now.year, now.month, 1, tzinfo=CITY_TIME)
