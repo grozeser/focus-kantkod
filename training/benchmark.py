@@ -11,12 +11,13 @@ import statistics
 import subprocess
 import time
 from pathlib import Path
+from functools import partial
 from typing import get_args
 from urllib.request import ProxyHandler, build_opener
 
 import psutil
 
-from src.vision.adapter import AnalysisError, ClassId, analyze
+from src.vision.adapter import AnalysisError, ClassId, ModelResponse, analyze
 from training.data import load_labels
 
 
@@ -44,10 +45,10 @@ def ratio(numerator, denominator):
     return round(numerator / denominator, 4) if denominator else None
 
 
-def metrics(records, threshold):
+def metrics(records, threshold, classes):
     records = [row for row in records if not row.get("warmup")]
     counts = {name: {"tp": 0, "fp": 0, "fn": 0, "matched_ious": [],
-                     "negative_frames_with_alert": 0} for name in get_args(ClassId)}
+                     "negative_frames_with_alert": 0} for name in classes}
     clear = false_alerts = false_warnings = limited = limited_found = 0
     for row in records:
         expected = row["expected"]
@@ -101,7 +102,7 @@ def wait_ready(url, process, start):
     raise RuntimeError("Engine failed to start. See llama-server.log")
 
 
-def run(args, rows):
+def run(args, rows, analyze_image, classes):
     args.out.mkdir(parents=True)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -131,7 +132,7 @@ def run(args, rows):
                     before = time.monotonic()
                     result, error = None, None
                     try:
-                        result = analyze(row["path"], row.get("zones", {}))
+                        result = analyze_image(row["path"], row.get("zones", {}))
                     except AnalysisError as exc:
                         error = {"code": exc.code, "detail": str(exc)}
                     memory = sample.memory_info()
@@ -154,7 +155,7 @@ def run(args, rows):
     report = {"version": args.version, "split": args.split, "platform": platform.platform(),
               "engine": engine.name, "threads": args.threads, "gpu_layers": args.gpu_layers,
               "cold_start_s": cold, "first_frame_s": records[0]["secs"],
-              **metrics(records, args.iou)}
+              **metrics(records, args.iou, classes)}
     (args.out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                                           encoding="utf-8")
 
@@ -168,13 +169,20 @@ def main():
     parser.add_argument("--iou", type=float, default=0.5)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--gpu-layers", type=int, default=0)
+    parser.add_argument("--catalog-visual", action="store_true", help="Use the expanded catalog visual pilot")
     args = parser.parse_args()
     if not 0 < args.iou <= 1 or args.threads < 1 or args.gpu_layers < 0:
         parser.error("Expected positive --threads, nonnegative --gpu-layers and 0 < --iou <= 1")
-    rows = load_labels(args.manifest)[args.split]
+    analyze_image, response_model, classes = analyze, ModelResponse, get_args(ClassId)
+    if args.catalog_visual:
+        from training.catalog_pilot import CATALOG_PROMPT, CatalogClassId, CatalogResponse
+
+        analyze_image = partial(analyze, prompt=CATALOG_PROMPT, response_model=CatalogResponse)
+        response_model, classes = CatalogResponse, get_args(CatalogClassId)
+    rows = load_labels(args.manifest, response_model=response_model)[args.split]
     if not rows:
         parser.error("The selected split does not contain annotated frames")
-    run(args, rows)
+    run(args, rows, analyze_image, classes)
 
 
 if __name__ == "__main__":

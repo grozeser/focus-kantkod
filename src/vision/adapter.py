@@ -142,24 +142,26 @@ def engine_endpoint():
     return url.rstrip("/") + "/v1/chat/completions"
 
 
-def ask_engine(endpoint, image, timeout, *, agents=None, recent_precipitation=False, single_container=False):
+def ask_engine(endpoint, image, timeout, *, agents=None, recent_precipitation=False, single_container=False,
+               prompt=None, response_model=None):
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=92)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-    container_only = agents is not None and tuple(agents) == ("overflowing_container",)
-    response_model = ContainerResponse if container_only else ModelResponse
-    if single_container:
-        response_model = SingleContainerResponse
+    research_profile = response_model is not None
+    container_only = not research_profile and agents is not None and tuple(agents) == ("overflowing_container",)
+    if not research_profile:
+        response_model = (SingleContainerResponse if single_container else ContainerResponse) if container_only else ModelResponse
     schema = response_model.model_json_schema()
-    prompt = PROMPT
-    schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = sorted(DEFAULT_AGENTS)
-    if agents is not None:
-        schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = list(agents)
+    prompt = prompt or PROMPT
+    if not research_profile:
+        schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = (
+            list(agents) if agents is not None else sorted(DEFAULT_AGENTS)
+        )
     if container_only:
         prompt = CONTAINER_PROMPT
         if single_container:
             prompt += "\nReport at most one finding. If waste is inside the rim, return empty arrays."
-    elif agents is not None:
+    elif agents is not None and not research_profile:
         rules = "\n".join(f"{name}: {EVENT_AGENTS[name].visual_rule}" for name in agents)
         prompt = (
             f"Inspect this camera image for these configured events only. Describe visible evidence in Russian.\n{rules}\n"
@@ -247,7 +249,7 @@ def to_pixels(box, crop):
     ]
 
 
-def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
+def analyze(image_path: Path, zones: dict, *, timeout: float = 75, prompt=None, response_model=None):
     """Return original-frame pixel coordinates in the backend vision contract."""
     deadline = time.monotonic() + timeout
     endpoint = engine_endpoint()
@@ -293,6 +295,8 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
         if remaining <= 0:
             raise AnalysisError("analysis_timeout", "Frame analysis exceeded its deadline")
         scopes = {"agents": tuple(sorted(active))} if active is not None else {}
+        if response_model is not None:
+            scopes = {"prompt": prompt, "response_model": response_model}
         if recent_precipitation and (active is None or "flooding" in active):
             scopes["recent_precipitation"] = True
         try:

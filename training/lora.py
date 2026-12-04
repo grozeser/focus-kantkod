@@ -14,7 +14,7 @@ from peft import LoraConfig, PeftModel, get_peft_model
 from PIL import Image
 from transformers import AutoProcessor, Qwen3VLForConditionalGeneration, Trainer, TrainingArguments, set_seed
 
-from src.vision.adapter import CONTAINER_PROMPT, PROMPT
+from src.vision.adapter import CONTAINER_PROMPT, PROMPT, ContainerResponse, ModelResponse
 from training.data import load_labels
 
 BASE = "Qwen/Qwen3-VL-2B-Instruct"
@@ -50,7 +50,17 @@ def collator(processor, image_edge=1280, prompt=PROMPT):
 
 def fit(args):
     use_cpu = args.device == "cpu"
-    splits = load_labels(args.manifest, for_cloud=not use_cpu)
+    if args.catalog_visual:
+        from training.catalog_pilot import CATALOG_PROMPT, CatalogResponse
+
+        prompt, response_model = CATALOG_PROMPT, CatalogResponse
+    elif args.container_focus:
+        prompt, response_model = CONTAINER_PROMPT, ContainerResponse
+    else:
+        prompt, response_model = PROMPT, ModelResponse
+    if args.compact and not args.container_focus:
+        prompt += "\nKeep every evidence and warning to one short sentence in Russian."
+    splits = load_labels(args.manifest, for_cloud=not use_cpu, response_model=response_model)
     train, validation = splits["train"], splits["validation"]
     if not train or not validation:
         raise ValueError("Train and validation require at least one annotated frame each")
@@ -101,6 +111,8 @@ def fit(args):
         "base": BASE, "base_revision": REVISION, "smoke": args.smoke, "seed": args.seed,
         "counts": {name: len(rows) for name, rows in splits.items()},
         "manifest_sha256": hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
+        "response_schema": response_model.__name__,
+        "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
         "python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda,
         "device": "cpu" if use_cpu else torch.cuda.get_device_name(), "transformers": transformers.__version__,
         "peft": peft.__version__, "accelerate": accelerate.__version__,
@@ -108,9 +120,7 @@ def fit(args):
         "continued_adapter": bool(args.init_adapter), "image_edge": args.image_edge,
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     trainer = Trainer(model=model, args=config, train_dataset=train, eval_dataset=validation,
-                      data_collator=collator(processor, args.image_edge, CONTAINER_PROMPT if args.container_focus else (
-                          PROMPT + ("\nKeep every evidence and warning to one short sentence in Russian." if args.compact else "")
-                      )))
+                      data_collator=collator(processor, args.image_edge, prompt))
     trainer.train()
     if trainer.state.best_model_checkpoint is None:
         raise RuntimeError("Training did not select a validation checkpoint")
@@ -147,7 +157,9 @@ def main():
     train.add_argument("--image-edge", type=int, choices=(384, 512, 768, 1280), default=1280)
     train.add_argument("--learning-rate", type=float, default=2e-4)
     train.add_argument("--compact", action="store_true", help="Use the concise-evidence prompt")
-    train.add_argument("--container-focus", action="store_true", help="Use the runtime's container-only prompt")
+    profile = train.add_mutually_exclusive_group()
+    profile.add_argument("--container-focus", action="store_true", help="Use the runtime's container-only prompt")
+    profile.add_argument("--catalog-visual", action="store_true", help="Use the expanded catalog visual pilot")
     export = commands.add_parser("merge")
     export.add_argument("adapter", type=Path)
     export.add_argument("out", type=Path)
