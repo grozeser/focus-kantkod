@@ -154,7 +154,7 @@ def main():
         return 0
     token = secrets.token_urlsafe(32)
     ffmpeg = args.ffmpeg.resolve(strict=True) if args.ffmpeg else None
-    app = create_app(data_dir, payload, token, mock=mock, ffmpeg=ffmpeg)
+    app = create_app(data_dir, payload, token, mock=mock, ffmpeg=ffmpeg, direct_mail=True)
     server = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=5,
     ))

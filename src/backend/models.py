@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, model_validator
 
 API_VERSION = "0.2.0"
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 SCHEMA_VERSION = 2
 Interval = Annotated[int, Field(ge=1, le=3600)]
 Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]
@@ -26,6 +26,16 @@ class ClassId(StrEnum):
     fire_smoke = "fire_smoke"
     informal_crossing = "informal_crossing"
     streetlight_outage = "streetlight_outage"
+    fallen_tree = "fallen_tree"
+    wind_damage = "wind_damage"
+    pole_damage = "pole_damage"
+    hanging_wire = "hanging_wire"
+    snow_blockage = "snow_blockage"
+    road_ice = "road_ice"
+    roof_ice = "roof_ice"
+    road_sign_damage = "road_sign_damage"
+    unreadable_parking_sign = "unreadable_parking_sign"
+    possible_serious_injury = "possible_serious_injury"
 
 
 class Status(StrEnum):
@@ -57,6 +67,19 @@ class Camera(CameraView):
     agents: Annotated[frozenset[ClassId], Field(min_length=1)] | None = None
     interval_seconds: Interval = 30
     rtsp_url: SecretStr | None = None
+    conditional_checks: bool = False
+    weather_location: Geo | None = None
+    zone_agents: dict[str, frozenset[ClassId]] = Field(default_factory=dict)
+    lighting_hours: tuple[Annotated[int, Field(ge=0, le=23)], Annotated[int, Field(ge=0, le=23)]] = (18, 7)
+    demo_weather: Literal["calm", "storm"] | None = None
+
+    @model_validator(mode="after")
+    def check_zone_agents(self):
+        if set(self.zone_agents) - set(self.zones):
+            raise ValueError("zone_agents must reference configured zones")
+        if self.agents is not None and any(not agents <= self.agents for agents in self.zone_agents.values()):
+            raise ValueError("zone_agents must be allowed by the camera's agents")
+        return self
 
 
 class CameraState(CameraView):
@@ -69,6 +92,9 @@ class CameraState(CameraView):
     last_job_id: UUID | None
     error_code: str | None
     skipped_frames: int
+    conditional_checks: bool = False
+    weather_status: str | None = None
+    active_checks: dict[str, str] = Field(default_factory=dict)
 
 
 class CameraPatch(Input):
@@ -109,7 +135,7 @@ class VisionFinding(Input):
 
 
 class VisionResult(Input):
-    frame_status: Literal["findings_present", "no_findings", "insufficient_view"]
+    frame_status: Literal["findings_present", "no_findings", "insufficient_view", "skipped"]
     findings: Annotated[list[VisionFinding], Field(max_length=100)]
     warnings: Annotated[list[VisionWarning], Field(max_length=100)] = Field(default_factory=list)
 
@@ -119,7 +145,7 @@ class VisionResult(Input):
             bool(self.findings) != (self.frame_status == "findings_present")
         ):
             raise ValueError("frame_status and findings disagree")
-        if self.frame_status == "no_findings" and self.warnings:
+        if self.frame_status in ("no_findings", "skipped") and self.warnings:
             raise ValueError("a clear frame cannot contain warnings")
         return self
 
@@ -188,6 +214,27 @@ class IncidentPatch(Input):
         return self
 
 
+class DispatchDelivery(BaseModel):
+    service: str
+    task: str
+    sent_at: AwareDatetime | None
+    deadline: AwareDatetime | None
+    rule: str | None
+    retrying: bool
+
+
+class DispatchStatus(BaseModel):
+    phase: Literal["outgoing", "sent", "processed", "checking", "completed"]
+    deliveries: list[DispatchDelivery]
+    processed_at: AwareDatetime | None
+    completed_at: AwareDatetime | None
+    note: str | None
+
+
+class DispatchAction(Input):
+    action: Literal["dispatch_accept", "dispatch_check"]
+
+
 class IncidentSummary(BaseModel):
     id: UUID
     camera_id: str | None
@@ -199,6 +246,7 @@ class IncidentSummary(BaseModel):
     first_seen: AwareDatetime
     last_seen: AwareDatetime
     observations: int
+    dispatch: DispatchStatus | None = None
 
 
 class Observation(BaseModel):

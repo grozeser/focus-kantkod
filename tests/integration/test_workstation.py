@@ -6,6 +6,9 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from email import policy
+from email.parser import BytesParser
 from pathlib import Path
 
 import pytest
@@ -63,6 +66,53 @@ def wait_job(api, job_id):
             return result
         time.sleep(0.025)
     pytest.fail("Analysis job did not complete")
+
+
+def test_direct_dispatch_sends_each_route_and_closes_with_control_frame(tmp_path, payload, monkeypatch):
+    profile = tmp_path / "direct"
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
+    monkeypatch.setenv("FOCUS_TEST_MAIL_TO", "our-test@example.invalid")
+    app = create_app(profile, payload, "integration-token", mock=True, direct_mail=True)
+
+    def wait_phase(api, route, phase):
+        for _ in range(120):
+            incident = api.get(API + route).json()
+            if incident["dispatch"]["phase"] == phase:
+                return incident
+            time.sleep(0.05)
+        pytest.fail(f"{phase} not reached: {incident['dispatch']}")
+
+    with TestClient(app, headers=HEADERS) as api:
+        for name in ("01-open-manhole", "05-container"):
+            assert wait_job(api, submit(api, upload(api, payload, name)))["status"] == "done"
+        incidents = {row["class_id"]: row for row in api.get(API + "/incidents").json()}
+        container = f'/incidents/{incidents["overflowing_container"]["id"]}'
+        manhole = f'/incidents/{incidents["open_manhole"]["id"]}'
+        sent = wait_phase(api, container, "sent")
+        wait_phase(api, manhole, "sent")
+        mails = [BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+                 for path in (profile / "test-inbox").glob("*.eml")]
+        assert len(mails) == 3
+        assert all(str(mail["To"]) == "our-test@example.invalid" for mail in mails)
+        assert any("МКУ «ГДСР»" in str(mail["Subject"]) for mail in mails)
+        assert any("Владелец инженерной сети" in str(mail["Subject"]) for mail in mails)
+        waste = next(mail for mail in mails if "ЕСОО" in str(mail["Subject"]))
+        assert "Отходы выступают" in waste.get_body().get_content()
+        assert next(waste.iter_attachments()).get_content_type() == "image/jpeg"
+        delivery = sent["dispatch"]["deliveries"][0]
+        assert (datetime.fromisoformat(delivery["deadline"]) -
+                datetime.fromisoformat(delivery["sent_at"])).total_seconds() == 3600
+        assert api.patch(API + container, json={"action": "confirm"}).status_code == 409
+        route = API + container + "/dispatch"
+        assert api.post(route, json={"action": "dispatch_check"}).status_code == 409
+        assert api.post(route, json={"action": "dispatch_accept"}).is_success
+        assert api.post(route, json={"action": "dispatch_check"}).is_success
+        finished = wait_phase(api, container, "completed")
+        assert finished["after_frame_id"]
+        assert finished["dispatch"]["deliveries"][0]["sent_at"] == delivery["sent_at"]
+    with TestClient(app, headers=HEADERS) as api:
+        assert wait_phase(api, container, "completed")["after_frame_id"] == finished["after_frame_id"]
+        assert len(list((profile / "test-inbox").glob("*.eml"))) == 3
 
 
 def test_camera_routes_enabled_agents_and_keeps_unscoped_imports(tmp_path, payload):
@@ -190,6 +240,29 @@ def test_mock_fixture_results(tmp_path, payload, name, expected):
             assert api.get(API + "/incidents").json()[0]["location"] is None
 
 
+def test_conditional_demo_storm_and_container_quality(tmp_path, payload):
+    def analyze(api, case, camera):
+        frame = upload(api, payload, case, camera=camera)
+        return wait_job(api, submit(api, frame))["result"]
+
+    with client(tmp_path / "profile", payload) as api:
+        calm = analyze(api, "14-fallen-tree", "demo-calm")
+        assert not calm["findings"]
+        storm = analyze(api, "14-fallen-tree", "demo-storm")
+        assert storm["findings"][0]["class_id"] == "fallen_tree"
+        cameras = {camera["id"]: camera for camera in api.get(API + "/cameras").json()}
+        assert cameras["demo-storm"]["weather_status"] == "demo_storm"
+        assert cameras["demo-storm"]["active_checks"]["fallen_tree"] == "wind_window"
+        assert "fallen_tree" not in cameras["demo-calm"]["active_checks"]
+        assert analyze(api, "15-road-ice", "demo-storm")["findings"][0]["class_id"] == "road_ice"
+        assert not analyze(api, "15-road-ice", "demo-calm")["findings"]
+        assert analyze(api, "17-night-container", "demo-calm")["findings"][0]["class_id"] == "overflowing_container"
+        blurry = analyze(api, "16-blurred-container", "demo-calm")
+        assert blurry["frame_status"] == "insufficient_view"
+        assert blurry["warnings"][0]["reason_code"] == "blurred"
+        assert not blurry["findings"]
+
+
 def test_urgent_card_requires_closure_evidence_and_keeps_after_photo(tmp_path, payload):
     profile = tmp_path / "profile"
     with client(profile, payload) as api:
@@ -219,7 +292,7 @@ def test_urgent_card_requires_closure_evidence_and_keeps_after_photo(tmp_path, p
         assert api.get(API + f"/frames/{after}/image").is_success
 
 
-def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload):
+def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload, monkeypatch):
     import socket
 
     import uvicorn
@@ -231,6 +304,7 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload)
     from src.launcher.main import server_thread
 
     app = QApplication.instance() or QApplication([])
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
 
     def wait_for(predicate):
         loop = QEventLoop()
@@ -244,13 +318,16 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload)
         assert predicate()
 
     server = uvicorn.Server(uvicorn.Config(
-        create_app(tmp_path / "profile", payload, "integration-token", mock=True), log_level="warning",
+        create_app(tmp_path / "profile", payload, "integration-token", mock=True, direct_mail=True),
+        log_level="warning",
     ))
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         with server_thread(server, listener):
             address = f"http://127.0.0.1:{listener.getsockname()[1]}/api/v1"
-            window = FocusWindow(RemoteApi(address, "integration-token", app), "", demo=False)
+            window = FocusWindow(RemoteApi(address, "integration-token", app), "", demo=False,
+                                 profile=tmp_path / "profile")
+            window.demo_directory = payload / "demo"
             try:
                 window.show()
                 wait_for(lambda: window.camera_choice.count() > 1 and window.backend_status == "ready")
@@ -260,6 +337,25 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload)
                 window.analyze_button.click()
                 wait_for(lambda: any(row.get("class_id") == "fire_smoke" for row in window.incidents.values()))
                 assert "Тестовый режим" in window.health.text()
+                window.mail_fixtures.click()
+                window.analyze_button.click()
+                wait_for(lambda: any(row.get("class_id") == "overflowing_container"
+                                     and (row.get("dispatch") or {}).get("phase") == "sent"
+                                     for row in window.incidents.values()))
+                container_id = next(key for key, row in window.incidents.items()
+                                    if row["class_id"] == "overflowing_container")
+                window.select_on_map(container_id)
+                wait_for(lambda: window.action.findData("dispatch_accept") >= 0)
+                assert "С отправки " in window.dispatch_info.text()
+                assert "Осталось " in window.dispatch_info.text()
+                assert window.action.findData("assign") == -1
+                window.action.setCurrentIndex(window.action.findData("dispatch_accept"))
+                window.apply_action.click()
+                wait_for(lambda: window.action.findData("dispatch_check") >= 0)
+                window.action.setCurrentIndex(window.action.findData("dispatch_check"))
+                window.apply_action.click()
+                wait_for(lambda: "Завершено" in window.detail_info.text())
+                assert "После работ" in [window.evidence.itemText(i) for i in range(window.evidence.count())]
             finally:
                 window.close()
 

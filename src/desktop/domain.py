@@ -11,6 +11,16 @@ CLASSES = {
     "fire_smoke": "Возможный пожар · дым или пламя",
     "informal_crossing": "Переход вне разметки",
     "streetlight_outage": "Погасшие фонари",
+    "fallen_tree": "Упавшее дерево",
+    "wind_damage": "Повреждение после ветра",
+    "pole_damage": "Повреждённая опора",
+    "hanging_wire": "Провисший провод",
+    "snow_blockage": "Проезд перекрыт снегом",
+    "road_ice": "Возможный гололёд",
+    "roof_ice": "Сосульки и наледь на крыше",
+    "road_sign_damage": "Повреждённый или утраченный дорожный знак",
+    "unreadable_parking_sign": "Нечитаемый парковочный знак",
+    "possible_serious_injury": "Человек, которому может требоваться помощь",
 }
 
 CATEGORIES = {
@@ -26,6 +36,16 @@ CLASS_CATEGORIES = {
     "open_manhole": "roads", "road_damage": "roads", "flooding": "water",
     "overflowing_container": "sanitation", "fire_smoke": "emergency",
     "informal_crossing": "roads", "streetlight_outage": "lighting",
+    "fallen_tree": "roads",
+    "wind_damage": "roads",
+    "pole_damage": "lighting",
+    "hanging_wire": "emergency",
+    "snow_blockage": "roads",
+    "road_ice": "roads",
+    "roof_ice": "roads",
+    "road_sign_damage": "roads",
+    "unreadable_parking_sign": "roads",
+    "possible_serious_injury": "emergency",
 }
 
 SERVICE_BY_CLASS = {
@@ -36,6 +56,16 @@ SERVICE_BY_CLASS = {
     "fire_smoke": "ЕДДС",
     "informal_crossing": "Отдел организации дорожного движения",
     "streetlight_outage": "Служба наружного освещения",
+    "fallen_tree": "Дорожная служба",
+    "wind_damage": "Городская диспетчерская",
+    "pole_damage": "Служба наружного освещения",
+    "hanging_wire": "ЕДДС",
+    "snow_blockage": "Дорожная служба",
+    "road_ice": "Дорожная служба",
+    "roof_ice": "Владелец здания",
+    "road_sign_damage": "Дорожная служба",
+    "unreadable_parking_sign": "Отдел организации дорожного движения",
+    "possible_serious_injury": "ЕДДС",
 }
 SERVICES = (*sorted(set(SERVICE_BY_CLASS.values())), "Городская диспетчерская")
 
@@ -53,8 +83,12 @@ STATUSES = {
     "pending": "На проверке",
     "confirmed": "Подтверждён",
     "assigned": "В работе",
-    "closed": "Устранено",
+    "closed": "Завершено",
     "rejected": "Отклонён",
+}
+DISPATCH_STATES = {
+    "outgoing": "В очереди отправки", "sent": "Отправлено", "processed": "Обработано",
+    "checking": "На проверке устранения", "completed": "Завершено",
 }
 
 ACTIONS = {
@@ -66,6 +100,11 @@ ACTIONS = {
     "split": "Отделить наблюдение",
     "attach_after": "Добавлено фото после работ",
     "attach_related": "Добавить другой ракурс",
+    "dispatch_sent": "Отправлено",
+    "dispatch_accept": "Обработано",
+    "dispatch_check": "Запрошен кадр после работ",
+    "dispatch_complete": "Завершено",
+    "dispatch_recheck": "Нужна повторная проверка",
 }
 
 TRANSITIONS = {

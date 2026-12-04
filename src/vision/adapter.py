@@ -13,10 +13,12 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from src.vision.agents import EVENT_AGENTS
+from src.backend.check_policy import measure
+from src.vision.agents import DEFAULT_AGENTS, EVENT_AGENTS
 
 ClassId = Literal["open_manhole", "flooding", "overflowing_container", "road_damage", "fire_smoke",
-                  "informal_crossing", "streetlight_outage"]
+                  "informal_crossing", "streetlight_outage",
+                  "fallen_tree", "wind_damage", "pole_damage", "hanging_wire", "snow_blockage", "road_ice", "roof_ice", "road_sign_damage", "unreadable_parking_sign", "possible_serious_injury"]
 Reason = Literal["insufficient_view", "dark", "blurred", "obstructed", "distant", "uncertain_object"]
 Coordinate = Annotated[int, Field(strict=True, ge=0, le=1000)]
 Box = tuple[Coordinate, Coordinate, Coordinate, Coordinate]
@@ -98,6 +100,7 @@ def ask_engine(endpoint, image, timeout, *, agents=None):
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
     schema = ModelResponse.model_json_schema()
     prompt = PROMPT
+    schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = sorted(DEFAULT_AGENTS)
     if agents is not None:
         schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = list(agents)
         rules = "\n".join(f"{name}: {EVENT_AGENTS[name].visual_rule}" for name in agents)
@@ -194,18 +197,32 @@ def analyze(image_path: Path, zones: dict, *, timeout: float = 75):
     except (OSError, ValueError, Image.DecompressionBombError):
         raise AnalysisError("frame_unreadable", "Unable to decode the input frame") from None
 
+    zone_agents = json.loads(os.environ["FOCUS_ZONE_AGENTS"]) if "FOCUS_ZONE_AGENTS" in os.environ else None
     findings, warnings = [], []
     for zone_id, crop in checked_zones(zones, *frame.size):
+        active = zone_agents.get(zone_id or "", ()) if zone_agents is not None else agents
+        if active is not None and not active:
+            continue
         image = frame.crop(crop)
+        allowed = DEFAULT_AGENTS if active is None else frozenset(active)
+        if zone_agents is None and "overflowing_container" in allowed and measure(image)[1]:
+            warnings.append({"reason_code": "blurred", "reason": "Зона контейнера размыта.",
+                             "bbox_xyxy": list(crop) if zone_id else None, "zone_id": zone_id})
+            allowed = allowed - {"overflowing_container"}
+            if not allowed:
+                continue
+            active = sorted(allowed)
         image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
         if image.convert("L").getextrema()[1] <= NEAR_BLACK_LUMINANCE:
-            warnings.append({"reason_code": "dark", "reason": "Участок почти полностью тёмный.",
-                             "bbox_xyxy": list(crop) if zone_id is not None else None, "zone_id": zone_id})
-            continue
+            if "overflowing_container" not in allowed:
+                warnings.append({"reason_code": "dark", "reason": "Участок почти полностью тёмный.",
+                                 "bbox_xyxy": list(crop) if zone_id is not None else None, "zone_id": zone_id})
+                continue
+            active = ("overflowing_container",)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AnalysisError("analysis_timeout", "Frame analysis exceeded its deadline")
-        scopes = {"agents": agents} if agents is not None else {}
+        scopes = {"agents": active} if active is not None else {}
         result = ask_engine(endpoint, image, remaining, **scopes)
         for finding in result.findings:
             item = finding.model_dump()

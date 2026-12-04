@@ -5,7 +5,10 @@
     "location": null,
     "interval_seconds": 30,
     "rtsp_url": "rtsp://127.0.0.1:8554/focus",
-    "agents": ["open_manhole", "flooding", "road_damage"],
-    "zones": {"road": [0, 0, 128, 88]}
+    "agents": ["open_manhole", "flooding", "road_damage", "fallen_tree", "road_ice"],
+    "conditional_checks": true,
+    "weather_location": {"latitude": 54.71, "longitude": 20.51},
+    "zones": {"road": [0, 0, 128, 88]},
+    "zone_agents": {"road": ["open_manhole", "flooding", "road_damage", "fallen_tree", "road_ice"]}
   }
 ]

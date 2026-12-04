@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QWidget
 
 
 ASSETS = Path(__file__).with_name('assets')
-BRAND = ASSETS / 'focus-brand.png'
+BRAND = ASSETS / 'focus.ico'
 WORDMARK = ASSETS / 'focus-wordmark.png'
 FONT_FILE = ASSETS / 'Montserrat.ttf'
 LIGHT = '#fff5f6'

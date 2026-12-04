@@ -44,8 +44,9 @@ class VisionAdapterTest(unittest.TestCase):
             "class_id": "road_damage", "state": "detected", "evidence": "Повреждение покрытия",
             "bbox_xyxy": [100, 200, 900, 600],
         }], "warnings": []})
-        with patch.object(adapter, "ask_engine", return_value=visible) as engine:
-            result = adapter.analyze(self.image, {"road": [0, 0, 100, 100], "sidewalk": [100, 0, 200, 100]})
+        with patch.dict(os.environ, {"FOCUS_VISION_AGENTS": "road_damage"}):
+            with patch.object(adapter, "ask_engine", return_value=visible) as engine:
+                result = adapter.analyze(self.image, {"road": [0, 0, 100, 100], "sidewalk": [100, 0, 200, 100]})
         engine.assert_called_once()
         self.assertEqual(result["frame_status"], "insufficient_view")
         self.assertEqual(result["findings"][0]["zone_id"], "road")
@@ -105,6 +106,17 @@ class VisionAdapterTest(unittest.TestCase):
         self.assertEqual(sent.full_url, "http://127.0.0.1:8080/v1/chat/completions")
         self.assertEqual(sent.get_header("Authorization"), "Bearer fixture")
         self.assertEqual(json.loads(sent.data)["response_format"]["type"], "json_schema")
+
+    def test_dark_sharp_container_is_sent_and_inactive_zone_skips_model(self):
+        frame = Image.new("RGB", (200, 100), "#0e1114")
+        frame.save(self.image)
+        negative = adapter.ModelResponse(findings=[], warnings=[])
+        scope = {"bin": ["overflowing_container"], "road": []}
+        with patch.dict(os.environ, {"FOCUS_ZONE_AGENTS": json.dumps(scope)}):
+            with patch.object(adapter, "ask_engine", return_value=negative) as engine:
+                adapter.analyze(self.image, {"bin": [0, 0, 100, 100], "road": [100, 0, 200, 100]})
+        engine.assert_called_once()
+        self.assertEqual(engine.call_args.kwargs["agents"], ("overflowing_container",))
 
     def test_scoped_agent_limits_model_request(self):
         with patch.dict(os.environ, {"FOCUS_VISION_AGENTS": "flooding"}), patch.object(adapter, "build_opener") as opener:

@@ -1,7 +1,8 @@
 import json
+import shutil
 import sqlite3
 from contextlib import closing, contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -51,6 +52,15 @@ CREATE TABLE IF NOT EXISTS incident_attachment (
     frame_id TEXT NOT NULL REFERENCES frame(id),
     kind TEXT NOT NULL CHECK(kind IN ('after', 'related')),
     UNIQUE(incident_id, frame_id, kind)
+);
+CREATE TABLE IF NOT EXISTS dispatch_ticket (
+    incident_id TEXT PRIMARY KEY REFERENCES incident(id),
+    processed_at TEXT, completed_at TEXT, control_job TEXT, control_capture TEXT, note TEXT
+);
+CREATE TABLE IF NOT EXISTS dispatch_mail (
+    id TEXT PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES dispatch_ticket(incident_id),
+    service TEXT NOT NULL, task TEXT NOT NULL, minutes INTEGER, recipient TEXT NOT NULL,
+    place TEXT, rule TEXT, sent_at TEXT, retry_at TEXT
 );
 """
 
@@ -131,6 +141,7 @@ class Store:
         self.root = root
         self.frames = root / "frames"
         self.database = root / "focus.sqlite3"
+        self.dispatch_route = None
 
     @contextmanager
     def connect(self, *, write=False, timeout=5):
@@ -198,7 +209,8 @@ class Store:
         with self.connect(write=True) as db:
             db.execute("UPDATE camera SET connection_status=?, error_code=? WHERE id=?", (status, error, camera_id))
 
-    def put_frame(self, staged, extension, filename, camera_id, captured_at, width, height, *, received_at=None):
+    def put_frame(self, staged, extension, filename, camera_id, captured_at, width, height, *,
+                  received_at=None, preserve_source=False):
         frame_id = str(uuid4())
         dest = self.frames / (frame_id + extension)
         try:
@@ -208,7 +220,10 @@ class Store:
                             "camera_not_found")
                 db.execute("INSERT INTO frame VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (frame_id, camera_id, filename, dest.name, captured_at, utc_now(), width, height, received_at))
-                staged.replace(dest)
+                if preserve_source:
+                    shutil.copyfile(staged, dest)
+                else:
+                    staged.replace(dest)
                 if received_at is not None:
                     self._submit_capture(db, frame_id, camera_id, received_at)
         except BaseException:
@@ -255,16 +270,22 @@ class Store:
             row = require(db.execute("SELECT * FROM job WHERE id=?", (job_id,)).fetchone())
             return {**dict(row), "result": json.loads(row["result"]) if row["result"] else None}
 
-    def claim(self, model_version):
+    def claim(self, model_version, priority_cameras=()):
         with self.connect() as db:
             if db.execute("SELECT 1 FROM job WHERE status='queued' LIMIT 1").fetchone() is None:
                 return None
         try:
             with self.connect(write=True, timeout=0) as db:
                 row = db.execute(
-                    """SELECT job.id AS job_id, frame.*, camera.zones FROM job
+                    """SELECT job.id AS job_id, job.automatic, frame.*, camera.zones FROM job
                        JOIN frame ON frame.id=job.frame_id LEFT JOIN camera ON camera.id=frame.camera_id
-                       WHERE job.status='queued' ORDER BY job.submitted_at, job.id LIMIT 1"""
+                       WHERE job.status='queued'
+                       ORDER BY CASE
+                           WHEN job.submitted_at <= ? THEN 0
+                           WHEN job.automatic=0 OR frame.camera_id IN (SELECT value FROM json_each(?)) THEN 1
+                           ELSE 2 END,
+                           job.submitted_at, job.id LIMIT 1""",
+                    ((datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat(), json.dumps(priority_cameras)),
                 ).fetchone()
                 if row:
                     db.execute("UPDATE job SET status='running', model_version=? WHERE id=?",
@@ -280,10 +301,12 @@ class Store:
             db.execute("UPDATE job SET status='failed', error_code=? WHERE id=? AND status='running'",
                        (code, job_id))
 
-    def finish(self, frame, result: VisionResult):
+    def finish(self, frame, result: VisionResult, *, checked=()):
         with self.connect(write=True) as db:
+            result_data = result.model_dump(mode="json")
+            result_data["checked_classes"] = sorted(checked)
             db.execute("UPDATE job SET status='done', result=? WHERE id=?",
-                       (result.model_dump_json(), frame["job_id"]))
+                       (json.dumps(result_data, ensure_ascii=False), frame["job_id"]))
             warnings = list(result.warnings)
             if result.frame_status == "insufficient_view" and not warnings:
                 warnings.append(VisionWarning(reason_code="insufficient_view", reason="Недостаточно видно."))
@@ -419,10 +442,14 @@ class Store:
                        ON observation.id=existing.finding_id
                    WHERE existing.incident_id=i.id AND observation.frame_id=?
                )
-               AND f.observed_at BETWEEN ? AND ?""",
+               AND (f.observed_at BETWEEN ? AND ? OR (? <> 'informal_crossing' AND EXISTS (
+                   SELECT 1 FROM dispatch_ticket t WHERE t.incident_id=i.id AND t.completed_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM incident_finding recent JOIN finding newer
+                       ON newer.id=recent.finding_id WHERE recent.incident_id=i.id AND newer.observed_at>f.observed_at)
+               )))""",
             (frame["camera_id"], finding.class_id, frame["id"],
              (observed_time - window).isoformat(timespec="microseconds"),
-             (observed_time + window).isoformat(timespec="microseconds")),
+             (observed_time + window).isoformat(timespec="microseconds"), finding.class_id),
         )
         incoming = relative_bbox(finding.bbox_xyxy, frame["width"], frame["height"])
         matches = {}
@@ -452,6 +479,16 @@ class Store:
         else:
             db.execute("INSERT INTO incident_finding VALUES (?, ?)", (incident_id, finding_id))
         self._event(db, incident_id, "split_in" if related else "created", "", None, related)
+        if self.dispatch_route and not related:
+            routes = self.dispatch_route(camera_id, class_id)
+            if routes:
+                self._select_evidence(db, incident_id)
+                db.execute("INSERT INTO dispatch_ticket(incident_id) VALUES (?)", (incident_id,))
+                db.executemany(
+                    """INSERT INTO dispatch_mail(id, incident_id, service, task, minutes, recipient, place, rule)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    [(str(uuid4()), incident_id, *route) for route in routes],
+                )
         return incident_id
 
     def _summaries(self, db, where, values):
@@ -461,8 +498,94 @@ class Store:
                 FROM incident i JOIN incident_finding l ON l.incident_id=i.id
                 JOIN finding f ON f.id=l.finding_id
                 WHERE {where} GROUP BY i.id ORDER BY last_seen DESC, i.id""", values)
-        return [{**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
-                for row in rows]
+        items = [{**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
+                 for row in rows]
+        for item in items:
+            ticket = db.execute("SELECT * FROM dispatch_ticket WHERE incident_id=?", (item["id"],)).fetchone()
+            if ticket is not None:
+                item["dispatch"] = self._dispatch_view(db, ticket)
+        return items
+
+    @staticmethod
+    def _dispatch_view(db, ticket):
+        deliveries = []
+        for row in db.execute("""SELECT service, task, minutes, rule, sent_at, retry_at
+                                 FROM dispatch_mail WHERE incident_id=? ORDER BY rowid""",
+                              (ticket["incident_id"],)):
+            sent_at = row["sent_at"]
+            deadline = (datetime.fromisoformat(sent_at) + timedelta(minutes=row["minutes"])).isoformat() \
+                if sent_at and row["minutes"] is not None else None
+            deliveries.append({"service": row["service"], "task": row["task"], "sent_at": sent_at,
+                               "deadline": deadline, "rule": row["rule"], "retrying": bool(row["retry_at"])})
+        if ticket["completed_at"]:
+            phase = "completed"
+        elif ticket["control_capture"] or ticket["control_job"]:
+            phase = "checking"
+        elif ticket["processed_at"]:
+            phase = "processed"
+        else:
+            phase = "sent" if all(row["sent_at"] for row in deliveries) else "outgoing"
+        return {"phase": phase, "deliveries": deliveries, "processed_at": ticket["processed_at"],
+                "completed_at": ticket["completed_at"], "note": ticket["note"]}
+
+    def due_deliveries(self):
+        with self.connect() as db:
+            return db.execute(
+                """SELECT m.*, i.class_id, i.location, i.camera_id, c.name AS camera_name, c.area,
+                          f.evidence, f.bbox, f.observed_at, frame.storage_name
+                   FROM dispatch_mail m JOIN incident i ON i.id=m.incident_id
+                   JOIN finding f ON f.id=i.evidence_finding_id JOIN frame ON frame.id=f.frame_id
+                   LEFT JOIN camera c ON c.id=i.camera_id WHERE m.sent_at IS NULL
+                   AND (m.retry_at IS NULL OR m.retry_at<=?) ORDER BY m.rowid LIMIT 8""", (utc_now(),),
+            ).fetchall()
+
+    def delivery_retry(self, delivery_id):
+        with self.connect(write=True) as db:
+            retry_at = (datetime.now(timezone.utc) + timedelta(seconds=15)).isoformat(timespec="microseconds")
+            db.execute("UPDATE dispatch_mail SET retry_at=? WHERE id=?", (retry_at, delivery_id))
+
+    def delivery_sent(self, delivery_id):
+        with self.connect(write=True) as db:
+            row = require(db.execute("SELECT * FROM dispatch_mail WHERE id=?", (delivery_id,)).fetchone())
+            previous = self._summary(db, row["incident_id"])
+            db.execute("UPDATE dispatch_mail SET sent_at=?, retry_at=NULL WHERE id=?", (utc_now(), delivery_id))
+            self._event(db, row["incident_id"], "dispatch_sent", row["service"], previous)
+
+    def dispatch_action(self, incident_id, action, *, job_id=None, capture_id=None):
+        with self.connect(write=True) as db:
+            previous = self._summary(db, incident_id)
+            phase = (previous.get("dispatch") or {}).get("phase")
+            if action == "dispatch_accept" and phase == "sent":
+                db.execute("UPDATE dispatch_ticket SET processed_at=? WHERE incident_id=?", (utc_now(), incident_id))
+                db.execute("UPDATE incident SET status='assigned' WHERE id=?", (incident_id,))
+            elif action == "dispatch_check" and phase == "processed" and (job_id or capture_id):
+                db.execute("""UPDATE dispatch_ticket SET control_job=?, control_capture=?, note=NULL
+                              WHERE incident_id=?""", (job_id, capture_id, incident_id))
+            else:
+                raise StoreError("invalid_transition")
+            self._event(db, incident_id, action, "", previous)
+            return self._detail(db, incident_id)
+
+    def control_tickets(self):
+        with self.connect() as db:
+            return db.execute("""SELECT t.*, i.class_id FROM dispatch_ticket t JOIN incident i ON i.id=t.incident_id
+                                 WHERE t.control_job IS NOT NULL OR t.control_capture IS NOT NULL""").fetchall()
+
+    def is_control_job(self, job_id):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM dispatch_ticket WHERE control_job=?", (job_id,)).fetchone() is not None
+
+    def finish_control(self, ticket, frame_id, note):
+        incident_id = ticket["incident_id"]
+        with self.connect(write=True) as db:
+            previous = self._summary(db, incident_id)
+            if frame_id:
+                db.execute("INSERT OR IGNORE INTO incident_attachment VALUES (NULL, ?, ?, 'after')",
+                           (incident_id, frame_id))
+                db.execute("UPDATE incident SET status='closed' WHERE id=?", (incident_id,))
+            db.execute("""UPDATE dispatch_ticket SET control_job=NULL, control_capture=NULL, completed_at=?, note=?
+                          WHERE incident_id=?""", (utc_now() if frame_id else None, note, incident_id))
+            self._event(db, incident_id, "dispatch_complete" if frame_id else "dispatch_recheck", note, previous)
 
     def list_incidents(self, class_id, status, camera_id):
         filters = {"class_id": class_id, "status": status, "camera_id": camera_id}
@@ -527,6 +650,8 @@ class Store:
     def patch_incident(self, incident_id, change: IncidentPatch):
         with self.connect(write=True) as db:
             previous = self._summary(db, incident_id)
+            if previous.get("dispatch") and change.action != "attach_related":
+                raise StoreError("invalid_transition")
             split_id = None
             if change.action in TRANSITIONS:
                 allowed, target = TRANSITIONS[change.action]

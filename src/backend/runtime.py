@@ -192,16 +192,21 @@ class Runtime:
                 return match["result"]
         return {"frame_status": "no_findings", "findings": []}
 
-    async def analyze(self, image: Path, zones, width, height, *, agents=None):
+    async def analyze(self, image: Path, zones, width, height, *, agents=None, agents_by_zone=None):
         if not image.is_file():
             raise AnalysisError("frame_unreadable")
         try:
             scopes = {"agents": agents} if agents is not None else {}
+            if agents_by_zone is not None:
+                scopes["agents_by_zone"] = agents_by_zone
             raw = (await asyncio.to_thread(self.mock_result, image) if self.mock
                    else await self._call_adapter(image, zones, **scopes))
             result = VisionResult.model_validate(raw)
-            if agents is not None:
-                findings = [item for item in result.findings if item.class_id in agents]
+            if agents is not None or agents_by_zone is not None:
+                allowed = agents
+                if agents_by_zone is not None:
+                    allowed = frozenset().union(*agents_by_zone.values())
+                findings = [item for item in result.findings if item.class_id in allowed]
                 status = result.frame_status
                 if status == "findings_present" and not findings:
                     status = "insufficient_view" if result.warnings else "no_findings"
@@ -217,13 +222,16 @@ class Runtime:
         except OSError:
             raise AnalysisError("frame_unreadable") from None
 
-    async def _call_adapter(self, image, zones, *, agents=None):
+    async def _call_adapter(self, image, zones, *, agents=None, agents_by_zone=None):
         env = os.environ.copy()
         env.pop("FOCUS_VISION_AGENTS", None)
+        env.pop("FOCUS_ZONE_AGENTS", None)
         env.update(FOCUS_LLAMA_URL=self.engine_url, FOCUS_LLAMA_TOKEN=self.engine_key,
                    FOCUS_MODEL_VERSION=self.model_version)
         if agents is not None:
             env["FOCUS_VISION_AGENTS"] = ",".join(sorted(agents))
+        if agents_by_zone is not None:
+            env["FOCUS_ZONE_AGENTS"] = json.dumps({zone: sorted(classes) for zone, classes in agents_by_zone.items()})
         process = await asyncio.create_subprocess_exec(
             *child_command("--vision-worker", self.adapter, str(image)),
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,

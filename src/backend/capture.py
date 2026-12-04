@@ -123,6 +123,9 @@ class CameraMonitor:
     def source_error(self, camera_id):
         return "invalid_rtsp_source" if camera_id in self.invalid_sources else "camera_source_unconfigured"
 
+    def was_requested(self, frame_id):
+        return any(result.get("frame_id") == frame_id for result in self.results.values())
+
     def request_status(self, request_id):
         if request_id not in self.results:
             raise StoreError("not_found")

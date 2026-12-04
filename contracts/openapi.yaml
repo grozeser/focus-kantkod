@@ -629,6 +629,57 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApiError'
           description: Unprocessable Content
+  /api/v1/incidents/{incident_id}/dispatch:
+    post:
+      summary: Dispatch Update
+      operationId: dispatch_update_api_v1_incidents__incident_id__dispatch_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: incident_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Incident Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchAction'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Incident'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unauthorized
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Conflict
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+          description: Unprocessable Content
   /api/v1/incidents/{incident_id}/evidence:
     get:
       summary: Evidence
@@ -783,6 +834,20 @@ components:
         skipped_frames:
           type: integer
           title: Skipped Frames
+        conditional_checks:
+          type: boolean
+          title: Conditional Checks
+          default: false
+        weather_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Weather Status
+        active_checks:
+          additionalProperties:
+            type: string
+          type: object
+          title: Active Checks
       additionalProperties: false
       type: object
       required:
@@ -854,7 +919,108 @@ components:
       - fire_smoke
       - informal_crossing
       - streetlight_outage
+      - fallen_tree
+      - wind_damage
+      - pole_damage
+      - hanging_wire
+      - snow_blockage
+      - road_ice
+      - roof_ice
+      - road_sign_damage
+      - unreadable_parking_sign
+      - possible_serious_injury
       title: ClassId
+    DispatchAction:
+      properties:
+        action:
+          type: string
+          enum:
+          - dispatch_accept
+          - dispatch_check
+          title: Action
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      title: DispatchAction
+    DispatchDelivery:
+      properties:
+        service:
+          type: string
+          title: Service
+        task:
+          type: string
+          title: Task
+        sent_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Sent At
+        deadline:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Deadline
+        rule:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule
+        retrying:
+          type: boolean
+          title: Retrying
+      type: object
+      required:
+      - service
+      - task
+      - sent_at
+      - deadline
+      - rule
+      - retrying
+      title: DispatchDelivery
+    DispatchStatus:
+      properties:
+        phase:
+          type: string
+          enum:
+          - outgoing
+          - sent
+          - processed
+          - checking
+          - completed
+          title: Phase
+        deliveries:
+          items:
+            $ref: '#/components/schemas/DispatchDelivery'
+          type: array
+          title: Deliveries
+        processed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Processed At
+        completed_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Completed At
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      type: object
+      required:
+      - phase
+      - deliveries
+      - processed_at
+      - completed_at
+      - note
+      title: DispatchStatus
     ErrorDetail:
       properties:
         code:
@@ -961,7 +1127,7 @@ components:
         app_version:
           type: string
           title: App Version
-          default: 0.3.2
+          default: 0.3.3
         api_version:
           type: string
           title: Api Version
@@ -1042,6 +1208,10 @@ components:
         observations:
           type: integer
           title: Observations
+        dispatch:
+          anyOf:
+          - $ref: '#/components/schemas/DispatchStatus'
+          - type: 'null'
         findings:
           items:
             $ref: '#/components/schemas/Observation'
@@ -1224,6 +1394,10 @@ components:
         observations:
           type: integer
           title: Observations
+        dispatch:
+          anyOf:
+          - $ref: '#/components/schemas/DispatchStatus'
+          - type: 'null'
       type: object
       required:
       - id
@@ -1569,6 +1743,7 @@ components:
           - findings_present
           - no_findings
           - insufficient_view
+          - skipped
           title: Frame Status
         findings:
           items:

@@ -20,12 +20,15 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import AwareDatetime, TypeAdapter, ValidationError
 
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
+from src.vision.agents import DEFAULT_AGENTS
 
 from .capture import CameraMonitor, RtspDecoder
+from .check_plan import AnalysisPlanner
+from .dispatch import Dispatch
 from .models import (
-    API_VERSION, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, CaptureStatus, ClassId, Frame,
+    API_VERSION, ApiError, Camera, CameraPatch, CameraState, CaptureReceipt, CaptureStatus, ClassId, DispatchAction, Frame,
     FrameReceipt, Health, Incident, IncidentPatch, IncidentSummary, Job, JobReceipt, JobRequest,
-    Reason, ReviewItem, ReviewPatch, Status,
+    Reason, ReviewItem, ReviewPatch, Status, VisionResult,
 )
 from .runtime import AnalysisError, Runtime, profile_lock, read_json
 from .store import Store, StoreError, frame_view
@@ -44,6 +47,7 @@ MESSAGES = {
     "image_too_large": (413, "Допустимо до 20 МиБ и 24 миллионов пикселей."),
     "frame_unreadable": (404, "Файл исходного кадра отсутствует или повреждён."),
     "invalid_transition": (409, "Действие недоступно для текущего статуса."),
+    "control_unavailable": (409, "В демо контрольный кадр подготовлен для переполненного контейнера."),
     "closure_evidence_required": (409, "Добавьте фото после работ или объясните его отсутствие."),
     "invalid_attachment": (409, "Для этой роли кадр не подходит."),
     "finding_not_linked": (404, "В карточке нет указанного сигнала."),
@@ -79,10 +83,10 @@ def image_dimensions(path):
     return extension, width, height
 
 
-async def work_queue(store, runtime, camera_agents):
+async def work_queue(store, runtime, cameras, planner, monitor, priority_cameras):
     while True:
         await asyncio.to_thread(runtime.poll)
-        frame = store.claim(runtime.model_version) if runtime.status != "starting" else None
+        frame = store.claim(runtime.model_version, priority_cameras) if runtime.status != "starting" else None
         if frame is None:
             await asyncio.sleep(0.15)
             continue
@@ -93,10 +97,38 @@ async def work_queue(store, runtime, camera_agents):
             _, width, height = await asyncio.to_thread(image_dimensions, image_path)
             if (width, height) != (frame["width"], frame["height"]):
                 raise AnalysisError("frame_unreadable")
-            agents = camera_agents.get(frame["camera_id"])
-            scopes = {"agents": agents} if agents is not None else {}
-            result = await runtime.analyze(image_path, json.loads(frame["zones"] or "{}"), width, height, **scopes)
-            store.finish(frame, result)
+            camera = cameras.get(frame["camera_id"])
+            zones = json.loads(frame["zones"] or "{}")
+            if runtime.mock and frame["filename"] == "18-empty-container.png" and store.is_control_job(frame["job_id"]):
+                result = await runtime.analyze(image_path, zones, width, height, agents={"overflowing_container"})
+                store.finish(frame, result, checked={"overflowing_container"})
+            elif camera is not None and camera.conditional_checks:
+                manual = not frame["automatic"] and not runtime.mock
+                if frame["automatic"] and monitor.was_requested(frame["id"]):
+                    manual = True
+                scopes, quality_warnings, now = await asyncio.to_thread(
+                    planner.plan, image_path, camera, zones, manual=manual,
+                )
+                if any(scopes.values()):
+                    result = await runtime.analyze(image_path, zones, width, height, agents_by_zone=scopes)
+                    if quality_warnings:
+                        result = result.model_copy(update={
+                            "warnings": [*result.warnings, *quality_warnings][:100],
+                            "frame_status": result.frame_status if result.findings else "insufficient_view",
+                        })
+                    # A clean result can close a case only when all visible zones checked its class.
+                    store.finish(frame, result, checked=set.intersection(*(set(scope) for scope in scopes.values())))
+                    planner.completed(camera.id, scopes, now)
+                else:
+                    store.finish(frame, VisionResult(
+                        frame_status="insufficient_view" if quality_warnings else "skipped",
+                        findings=[], warnings=quality_warnings,
+                    ))
+            else:
+                agents = camera.agents if camera is not None else None
+                scopes = {"agents": agents} if agents is not None else {}
+                result = await runtime.analyze(image_path, zones, width, height, **scopes)
+                store.finish(frame, result, checked=agents if agents is not None else DEFAULT_AGENTS)
         except AnalysisError as exc:
             store.fail(frame["job_id"], exc.code)
         except StoreError:
@@ -110,17 +142,31 @@ async def work_queue(store, runtime, camera_agents):
 
 
 def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysis_timeout=90,
-               ffmpeg: Path | None = None):
+               ffmpeg: Path | None = None, direct_mail=False):
     if not token:
         raise ValueError("Session token is required")
     store = Store(data_dir)
     runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout)
     decoder = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     monitor = CameraMonitor(store, RtspDecoder(ffmpeg or payload / "ffmpeg" / decoder), image_dimensions)
+    planner = AnalysisPlanner(mock=mock)
+    configured = {}
+    dispatch = None
+
+    def camera_view(row):
+        camera = configured.get(row["id"])
+        return {
+            **monitor.camera_view(row), **planner.latest.get(row["id"], {}),
+            "conditional_checks": bool(camera and camera.conditional_checks),
+        }
 
     @asynccontextmanager
     async def lifespan(_app):
+        nonlocal dispatch
         with profile_lock(data_dir):
+            if direct_mail:
+                dispatch = Dispatch(store, payload, mock)
+                store.dispatch_route = dispatch.route
             cameras_path = data_dir / "cameras.json"
             if not cameras_path.is_file() and mock:
                 cameras_path = payload / "demo" / "cameras.json"
@@ -139,8 +185,16 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                 elif camera["monitoring"] and camera_id not in monitor.sources:
                     store.connection(camera_id, "unavailable", "camera_source_unconfigured")
             runtime.start()
-            camera_agents = {camera.id: camera.agents for camera in cameras if camera.agents is not None}
-            tasks = [asyncio.create_task(worker) for worker in (work_queue(store, runtime, camera_agents), monitor.run())]
+            configured.update({camera.id: camera for camera in cameras})
+            urgent = {"fire_smoke", "hanging_wire", "possible_serious_injury"}
+            priority_cameras = [
+                camera.id for camera in cameras if camera.conditional_checks and camera.agents
+                and urgent.intersection(camera.agents)
+            ]
+            workers = work_queue(store, runtime, configured, planner, monitor, priority_cameras), monitor.run()
+            tasks = [asyncio.create_task(worker) for worker in workers]
+            if dispatch:
+                tasks.append(asyncio.create_task(dispatch.run(monitor)))
             try:
                 yield
             finally:
@@ -199,7 +253,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
 
     @router.get("/cameras", response_model=list[CameraState])
     def cameras():
-        return [monitor.camera_view(row) for row in store.cameras()]
+        return [camera_view(row) for row in store.cameras()]
 
     @router.patch("/cameras/{camera_id}", response_model=CameraState,
                   responses={code: {"model": ApiError} for code in (404, 409, 422)})
@@ -271,7 +325,10 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     @router.get("/jobs/{job_id}", response_model=Job,
                 responses={code: {"model": ApiError} for code in (404, 422)})
     def job_status(job_id: UUID):
-        return store.job(str(job_id))
+        job = store.job(str(job_id))
+        if job["result"] is not None:
+            job["result"].pop("checked_classes", None)
+        return job
 
     @router.get("/incidents", response_model=list[IncidentSummary], responses={422: {"model": ApiError}})
     def incidents(class_id: ClassId | None = None, status: Status | None = None, camera_id: str | None = None):
@@ -286,6 +343,23 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                   responses={code: {"model": ApiError} for code in (404, 409, 422)})
     def change_incident(incident_id: UUID, request: IncidentPatch):
         return store.patch_incident(str(incident_id), request)
+
+    @router.post("/incidents/{incident_id}/dispatch", response_model=Incident,
+                 responses={code: {"model": ApiError} for code in (404, 409, 422)})
+    async def dispatch_update(incident_id: UUID, request: DispatchAction):
+        key = str(incident_id)
+        if dispatch is None:
+            raise StoreError("invalid_transition")
+        if request.action == "dispatch_accept":
+            return store.dispatch_action(key, request.action)
+        incident = store.incident(key)
+        if (incident.get("dispatch") or {}).get("phase") != "processed":
+            raise StoreError("invalid_transition")
+        if mock:
+            return store.dispatch_action(key, request.action, job_id=dispatch.demo_control(incident))
+        if not incident["camera_id"]:
+            raise StoreError("camera_source_unconfigured")
+        return store.dispatch_action(key, request.action, capture_id=monitor.request(incident["camera_id"]))
 
     @router.get("/incidents/{incident_id}/evidence", response_class=Response,
                 responses={200: {"content": {"image/png": {}}},

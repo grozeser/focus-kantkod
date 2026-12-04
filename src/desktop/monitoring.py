@@ -100,6 +100,27 @@ class Monitoring(QWidget):
             self.status.setText("Некорректный RTSP-адрес. Проверьте настройки этой камеры.")
         if enabled and (captured := city_time(item.get("last_frame_at"))):
             self.status.setText(f"{self.status.text()} · последний кадр {captured:%d.%m %H:%M}")
+        if item.get("conditional_checks"):
+            weather = {
+                "fresh": "Почасовой прогноз обновлён", "stale": "Прогноз устарел",
+                "unavailable": "Прогноз недоступен", "demo_storm": "Демо · сильный ветер и заморозки",
+                "demo_calm": "Демо · спокойная погода",
+            }.get(item.get("weather_status"), "Условный анализ включён")
+            reasons = {
+                "wind_window": "ветровой режим", "frost_window": "риск наледи",
+                "snow_window": "снегопад", "wet_window": "осадки",
+                "container_visible": "кадр резкий", "lighting_hours": "освещение ожидается",
+                "control_due": "контрольный кадр", "operator_request": "запрос оператора",
+                "cover_changed": "изменился участок", "crossing_candidate": "движение в зоне",
+                "obstacle_changed": "изменился участок", "object_changed": "изменился объект",
+                "sign_changed": "изменился знак", "urgent_candidate": "движение в зоне",
+                "light_changed": "изменилось освещение", "recent_thaw": "оттепель",
+            }
+            checks = [f"{CLASSES.get(kind, kind)} · {reasons.get(reason, 'проверка')}"
+                      for kind, reason in item.get("active_checks", {}).items()]
+            self.status.setText(self.status.text() + "\n" + weather + "\n" + (
+                "\n".join(checks) if checks else "На последнем кадре активных проверок нет."
+            ))
 
     def change_interval(self):
         key = self.camera.currentData()

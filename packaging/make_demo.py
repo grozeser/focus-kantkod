@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 
 def make_demo(target: Path):
@@ -24,6 +24,11 @@ def make_demo(target: Path):
         ("11-crossing-second", "informal_crossing", (67, 44, 80, 68), "#dd934f"),
         ("12-one-dark-lamp", "streetlight_outage", (36, 9, 47, 69), 1),
         ("13-dark-lamp-row", "streetlight_outage", (78, 9, 116, 69), 2),
+        ("14-fallen-tree", "fallen_tree", (22, 38, 101, 65), "#514434"),
+        ("15-road-ice", "road_ice", (42, 63, 86, 83), "#abbacd"),
+        ("16-blurred-container", "overflowing_container", (89, 21, 117, 48), "#446b46"),
+        ("17-night-container", "overflowing_container", (89, 21, 117, 48), "#446b46"),
+        ("18-empty-container", None, None, None),
     ]
     fixtures = []
     for name, class_id, box, color in cases:
@@ -45,6 +50,12 @@ def make_demo(target: Path):
             draw.line((x, y + 7, x, y + 14), fill=color, width=3)
             draw.line((x - 4, y + 10, x, y + 9, x + 5, y + 11), fill=color, width=2)
             draw.line((x - 5, y + 20, x, y + 14, x + 5, y + 19), fill=color, width=2)
+        elif class_id == "fallen_tree":
+            draw.line((25, 63, 99, 51), fill=color, width=8)
+            draw.line((73, 55, 96, 38, 92, 54, 100, 57), fill="#3c5447", width=4)
+        elif name == "18-empty-container":
+            draw.rectangle((89, 31, 116, 47), fill="#446b46")
+            draw.line((88, 31, 118, 31), fill="#314632", width=2)
         elif box:
             adjusted = (box[0], box[1], box[2] - 1, box[3] - 1)
             if class_id == "overflowing_container":
@@ -52,12 +63,18 @@ def make_demo(target: Path):
                 draw.polygon([(88, 31), (100, 19), (119, 31)], fill="#5c574a")
             else:
                 draw.ellipse(adjusted, fill=color)
+        if name == "16-blurred-container":
+            image = image.filter(ImageFilter.GaussianBlur(radius=5))
+        elif name == "17-night-container":
+            image = Image.blend(image, Image.new("RGB", image.size, "#081118"), 0.63)
         poor = name.endswith("visibility")
         if poor:
             image = Image.blend(image, Image.new("RGB", image.size, "#08090a"), 0.96)
         path = target / (name + ".png")
         image.save(path)
         evidence = {
+            "01-open-manhole": "На проезжей части видно открытое отверстие люка.",
+            "05-container": "Отходы выступают выше края контейнера.",
             "10-crossing-first": "Учебный кадр: пешеход переходит проезжую часть вне разметки.",
             "11-crossing-second": "Учебный кадр: отдельное наблюдение перехода вне разметки.",
             "12-one-dark-lamp": "Учебный кадр: один фонарь погас, соседние светятся.",
@@ -73,7 +90,15 @@ def make_demo(target: Path):
     (target / "expected.json").write_text(json.dumps(fixtures, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     cameras = [{"id": "demo-1", "name": "Демо · контрольная камера",
                 "location": {"latitude": 54.7104, "longitude": 20.4522},
-                "area": "Условная точка для проверки карты"}]
+                "area": "Демо-участок, Калининград (условный адрес)"}]
+    for key, label in (("calm", "Штиль"), ("storm", "Шторм и заморозки")):
+        cameras.append({
+            "id": f"demo-{key}", "name": f"Демо · {label}",
+            "conditional_checks": True, "demo_weather": key,
+            "location": {"latitude": 54.7104, "longitude": 20.4522},
+            "agents": ["fallen_tree", "road_ice", "overflowing_container"],
+            "zones": {"scene": [0, 0, 128, 88]},
+        })
     (target / "cameras.json").write_text(json.dumps(cameras, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

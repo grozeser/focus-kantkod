@@ -1,10 +1,11 @@
+from datetime import datetime
 from math import isfinite
 from pathlib import Path
 from time import monotonic
 from urllib.parse import quote
 
-from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QBoxLayout, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -15,9 +16,8 @@ from PySide6.QtWidgets import (
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 from .domain import (
-    ACTIONS, CATEGORIES, CLASS_CATEGORIES, CLASSES, CLOSED,
-    PRIORITIES, PRIORITY_ORDER, SERVICES, STATUSES, TRANSITIONS, category, city_time, priority,
-    recommended_service,
+    ACTIONS, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLASSES, CLOSED, DISPATCH_STATES,
+    PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, priority,
 )
 from .report import HotspotReport, fill_options
 from .monitoring import Monitoring
@@ -159,6 +159,7 @@ class FocusWindow(QMainWindow):
         self.api = api
         self.demo = demo
         self.demo_directory = None
+        self.test_inbox = profile / "test-inbox" if profile else None
         self.incidents = {}
         self.cameras = {}
         self.current_id = None
@@ -175,7 +176,7 @@ class FocusWindow(QMainWindow):
         self.map_opened = False
         self.backend_status = None
         load_font()
-        self.setWindowTitle("Фокус · Рабочее место оператора")
+        self.setWindowTitle("Фокус · Городские заявки")
         self.setWindowIcon(QIcon(str(BRAND)))
         self.resize(1400, 800)
         self.setMinimumSize(900, 600)
@@ -193,6 +194,9 @@ class FocusWindow(QMainWindow):
             self.queue_timer.timeout.connect(self.refresh_monitor)
         self.queue_timer.start(self.settings_panel.refresh.value() * 1000)
         self.settings_panel.refresh_changed.connect(self.set_refresh_interval)
+        self.dispatch_timer = QTimer(self)
+        self.dispatch_timer.timeout.connect(self.update_dispatch_clock)
+        self.dispatch_timer.start(1000)
 
     def build(self, maps_key, profile):
         content = FocusBackdrop()
@@ -335,13 +339,12 @@ class FocusWindow(QMainWindow):
         right_layout.setSpacing(5)
         left_layout.addWidget(text_label("Очередь инцидентов", "queueHeading"))
         self.filter_group, self.filter_class = QueueFilter(), QueueFilter()
-        self.filter_status, self.filter_camera, self.filter_priority = QueueFilter(), QueueFilter(), QueueFilter()
+        self.filter_status, self.filter_camera = QueueFilter(), QueueFilter()
         self.featured_filter = None
         for box, label, values in [
             (self.filter_group, "Все категории", CATEGORIES),
             (self.filter_class, "Все типы", CLASSES),
-            (self.filter_priority, "Все приоритеты", PRIORITIES),
-            (self.filter_status, "Все статусы", STATUSES),
+            (self.filter_status, "Все статусы", {**STATUSES, **DISPATCH_STATES}),
             (self.filter_camera, "Все камеры", {}),
         ]:
             box.setObjectName("queueFilter")
@@ -368,6 +371,10 @@ class FocusWindow(QMainWindow):
         reload_button.setIcon(icon("refresh-cw", DARK))
         reload_button.clicked.connect(self.refresh_data)
         left_layout.addWidget(reload_button)
+        if self.test_inbox and self.test_inbox.is_dir():
+            inbox_button = QPushButton("Открыть тестовую почту")
+            inbox_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.test_inbox))))
+            left_layout.addWidget(inbox_button)
         if self.demo:
             scenario = QPushButton("Демосценарий · срочный сигнал")
             scenario.clicked.connect(self.play_scenario)
@@ -376,8 +383,8 @@ class FocusWindow(QMainWindow):
         self.detail_info = text_label("", "muted")
         right_layout.addWidget(self.detail_title)
         right_layout.addWidget(self.detail_info)
-        self.priority_info = text_label("", "muted")
-        right_layout.addWidget(self.priority_info)
+        self.dispatch_info = text_label("", "muted")
+        right_layout.addWidget(self.dispatch_info)
         self.detail_preview = FramePreview()
         self.detail_preview.setMinimumHeight(82)
         right_layout.addWidget(self.detail_preview, 2)
@@ -466,10 +473,14 @@ class FocusWindow(QMainWindow):
         self.fixtures_button = QPushButton("Загрузить тестовые кадры")
         self.fixtures_button.hide()
         self.fixtures_button.clicked.connect(self.add_fixtures)
+        self.mail_fixtures = QPushButton("Демо · люк и контейнер")
+        self.mail_fixtures.hide()
+        self.mail_fixtures.clicked.connect(lambda: self.add_fixtures(mail_scenario=True))
         self.analyze_button = QPushButton("Анализировать набор", objectName="primary")
         self.analyze_button.setEnabled(False)
         self.analyze_button.clicked.connect(self.start_batch)
-        for button in (self.files_button, self.folder_button, self.fixtures_button, self.analyze_button):
+        for button in (self.files_button, self.folder_button, self.fixtures_button, self.mail_fixtures,
+                       self.analyze_button):
             left_layout.addWidget(button)
         title = text_label("Предпросмотр кадра", "heading")
         right_layout.addWidget(title)
@@ -500,6 +511,7 @@ class FocusWindow(QMainWindow):
         elif result.get("mode") == "mock":
             message = "Тестовый режим · ответы по контрольным кадрам"
             self.fixtures_button.setVisible(self.demo_directory is not None)
+            self.mail_fixtures.setVisible(self.demo_directory is not None)
         else:
             message = {
                 "ready": "Локальная модель готова",
@@ -568,7 +580,7 @@ class FocusWindow(QMainWindow):
         self.crossing_report.set_records(records, cameras)
 
     def open_in_progress(self):
-        for box in (self.filter_group, self.filter_class, self.filter_priority, self.filter_camera):
+        for box in (self.filter_group, self.filter_class, self.filter_camera):
             box.setCurrentIndex(0)
         self.filter_status.setCurrentIndex(self.filter_status.findData("assigned"))
 
@@ -608,12 +620,11 @@ class FocusWindow(QMainWindow):
     def render_incidents(self):
         filters = {
             "class_id": self.filter_class.currentData(),
-            "status": self.filter_status.currentData(),
             "camera_id": self.filter_camera.currentData(),
         }
         selection = self.current_id
         group = self.filter_group.currentData()
-        priority_filter = self.filter_priority.currentData()
+        status_filter = self.filter_status.currentData()
         by_date = sorted(self.incidents.items(), key=lambda row: str(row[1].get("last_seen_at", "")), reverse=True)
         ordered = sorted(by_date, key=lambda row: (
             row[1].get("status") in CLOSED, PRIORITY_ORDER[priority(row[1])[0]],
@@ -625,12 +636,15 @@ class FocusWindow(QMainWindow):
             if any(value and str(incident.get(field)) != value for field, value in filters.items()):
                 continue
             level, _ = priority(incident)
-            if (group and category(incident) != group) or (priority_filter and level != priority_filter):
+            phase = (incident.get("dispatch") or {}).get("phase")
+            if status_filter and status_filter not in (phase, incident.get("status")):
+                continue
+            if group and category(incident) != group:
                 continue
             alert = "!  " if level == "urgent" and incident.get("status") not in CLOSED else ""
             row = QListWidgetItem(
                 f'{alert}{CLASSES.get(incident.get("class_id"), "Инцидент")}\n'
-                f'{STATUSES.get(incident.get("status"), "Неизвестный статус")} · '
+                f'{DISPATCH_STATES.get(phase) or STATUSES.get(incident.get("status"), "Неизвестный статус")} · '
                 f'{self.camera_name(incident.get("camera_id"))}\n'
                 f'{display_time(incident.get("last_seen_at"))} · Наблюдений: {incident.get("observation_count", 1)}'
             )
@@ -664,7 +678,7 @@ class FocusWindow(QMainWindow):
         self.current_incident = None
         self.detail_title.setText("Загрузка карточки…" if self.current_id else "Выберите инцидент")
         self.detail_info.clear()
-        self.priority_info.clear()
+        self.dispatch_info.clear()
         self.frame_info.clear()
         if self.current_id:
             route = "/incidents/" + endpoint_id(self.current_id)
@@ -681,20 +695,19 @@ class FocusWindow(QMainWindow):
             return
         self.current_incident = incident
         status = incident.get("status")
+        dispatch = incident.get("dispatch") or {}
+        phase = dispatch.get("phase")
         self.detail_title.setText(CLASSES.get(incident.get("class_id"), "Инцидент"))
         info = [
-            STATUSES.get(status, "Статус не указан"),
+            DISPATCH_STATES.get(phase) or STATUSES.get(status, "Статус не указан"),
             str(incident.get("site_name") or self.camera_name(incident.get("camera_id"))),
             CATEGORIES[category(incident)],
             "Последнее наблюдение " + display_time(incident.get("last_seen_at")),
         ]
         if incident.get("assigned_to"):
             info.append("Передано в " + str(incident["assigned_to"]))
-        else:
-            info.append("Предложенный получатель — " + recommended_service(incident))
         self.detail_info.setText(" · ".join(info))
-        level, reason = priority(incident)
-        self.priority_info.setText(("! " if level == "urgent" else "") + PRIORITIES[level] + " · " + str(reason))
+        self.update_dispatch_clock()
         self.frame_info.setText(str(incident.get("description") or ""))
         self.history.setPlainText("\n".join(
             f'{display_time(entry.get("created_at"))}  {ACTIONS.get(entry.get("action"), "Решение")}  '
@@ -702,8 +715,8 @@ class FocusWindow(QMainWindow):
             for entry in incident.get("history", []) if isinstance(entry, dict)
         ))
         self.action.clear()
-        available = list(TRANSITIONS.get(status, {}))
-        if status in TRANSITIONS:
+        available = [action for action in TRANSITIONS.get(status, {}) if action != "assign"] if not dispatch else []
+        if not dispatch and status in TRANSITIONS:
             available.append("correct")
             if len(incident.get("observations_detail", ())) > 1:
                 available.append("split")
@@ -711,8 +724,14 @@ class FocusWindow(QMainWindow):
             available.append("attach_related")
         for action in available:
             self.action.addItem(ACTIONS[action], action)
+        if self.demo_directory and phase == "sent":
+            available.append("dispatch_accept")
+            self.action.addItem("Демо · служба приняла", "dispatch_accept")
+        if self.demo_directory and phase == "processed" and incident.get("class_id") == "overflowing_container":
+            available.append("dispatch_check")
+            self.action.addItem("Демо · вывоз выполнен", "dispatch_check")
         self.apply_action.setEnabled(bool(available))
-        self.attach_after.setEnabled(status != "rejected")
+        self.attach_after.setEnabled(not dispatch and status != "rejected")
         self.evidence.blockSignals(True)
         self.evidence.clear()
         before, main = incident.get("before_frame_id"), incident.get("frame_id")
@@ -735,6 +754,29 @@ class FocusWindow(QMainWindow):
                 break
         self.evidence.blockSignals(False)
         self.load_evidence()
+
+    def update_dispatch_clock(self):
+        dispatch = (self.current_incident or {}).get("dispatch") or {}
+        now = city_time(dispatch.get("completed_at")) or datetime.now(CITY_TIME)
+        lines = []
+        for delivery in dispatch.get("deliveries", []):
+            sent_at = city_time(delivery.get("sent_at"))
+            deadline = city_time(delivery.get("deadline"))
+            if sent_at is None:
+                state = "Повторная отправка" if delivery["retrying"] else "Ожидает отправки"
+            else:
+                elapsed = max(0, int((now - sent_at).total_seconds()))
+                state = f"С отправки {elapsed // 3600:02}:{elapsed // 60 % 60:02}:{elapsed % 60:02}"
+                if deadline is None:
+                    state += " · Срок уточняется"
+                elif not dispatch.get("completed_at"):
+                    remaining = int((deadline - now).total_seconds())
+                    state += (" · Просрочено" if remaining < 0 else
+                              f" · Осталось {remaining // 3600:02}:{remaining // 60 % 60:02}:{remaining % 60:02}")
+            lines.append(f'{delivery["service"]} · {state}')
+        if dispatch.get("note"):
+            lines.append(dispatch["note"])
+        self.dispatch_info.setText("\n".join(lines))
 
     def load_evidence(self, *_args):
         self.evidence_revision += 1
@@ -824,6 +866,21 @@ class FocusWindow(QMainWindow):
         if not self.current_incident or not self.action.currentData():
             return
         incident_id, revision, action = self.current_id, self.detail_revision, self.action.currentData()
+        if action in ("dispatch_accept", "dispatch_check"):
+            self.apply_action.setEnabled(False)
+
+            def updated(data, error):
+                if revision == self.detail_revision:
+                    if error:
+                        self.apply_action.setEnabled(True)
+                    else:
+                        self.show_incident(revision, data, None)
+                self.notice.setText(error or "Ответ тестовой службы получен.")
+                self.refresh_incidents()
+
+            self.api.request("POST", f"/incidents/{endpoint_id(incident_id)}/dispatch", updated,
+                             data={"action": action})
+            return
         if action == "attach_related":
             choices = {
                 f"{self.camera_name(key)} · {key}": key for key in self.cameras
@@ -852,22 +909,13 @@ class FocusWindow(QMainWindow):
             for index, row in enumerate(self.current_incident["observations_detail"], start=1):
                 choice.addItem(f"Кадр {index} · {row.get('observed_at', '')}", row["id"])
             form.addRow("Выделить отдельной карточкой", choice)
-        elif action == "assign":
-            choice.setEditable(True)
-            for name in SERVICES:
-                choice.addItem(name, name)
-            choice.setCurrentText(self.current_incident.get("assigned_to") or recommended_service(self.current_incident))
-            form.addRow(text_label("Передача регистрируется в журнале «Фокуса».", "muted"))
-            form.addRow("Получатель", choice)
         comment = QPlainTextEdit()
         comment.setMaximumHeight(92)
         form.addRow("Комментарий", comment)
         if action == "close" and priority(self.current_incident)[0] in ("urgent", "high") and not self.current_incident.get("after_frame_id"):
             form.addRow(text_label("Приложите фото после работ или укажите причину его отсутствия.", "muted"))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
-            "Направить" if action == "assign" else "Сохранить"
-        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Сохранить")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -875,12 +923,6 @@ class FocusWindow(QMainWindow):
         if not dialog.exec():
             return
         data = {"action": action, "comment": comment.toPlainText().strip()[:1000]}
-        if action == "assign":
-            service = choice.currentText().strip()
-            if not 1 <= len(service) <= 120:
-                self.notice.setText("Укажите получателя длиной до 120 символов.")
-                return
-            data["assigned_to"] = service
         if action == "correct":
             data["class_id"] = choice.currentData()
         if action == "split":
@@ -898,8 +940,7 @@ class FocusWindow(QMainWindow):
         self.apply_action.setEnabled(False)
 
         def finish(_updated, error):
-            message = "Направлено. Заявка в очереди «В работе»." if action == "assign" else "Решение сохранено."
-            self.notice.setText(error or message)
+            self.notice.setText(error or "Решение сохранено.")
             if error and revision == self.detail_revision:
                 self.apply_action.setEnabled(True)
             elif not error:
@@ -911,11 +952,17 @@ class FocusWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "Выбрать кадры", "", "Изображения (*.jpg *.jpeg *.png)")
         self.add_files(paths)
 
-    def add_fixtures(self):
+    def add_fixtures(self, *, mail_scenario=False):
         if self.demo_directory:
             if self.camera_choice.count() > 1 and not self.camera_choice.currentData():
                 self.camera_choice.setCurrentIndex(1)
-            self.add_files(sorted(self.demo_directory.iterdir()))
+            if mail_scenario:
+                index = self.camera_choice.findData("demo-1")
+                if index >= 0:
+                    self.camera_choice.setCurrentIndex(index)
+                self.add_files([self.demo_directory / name for name in ("01-open-manhole.png", "05-container.png")])
+            else:
+                self.add_files(sorted(self.demo_directory.iterdir()))
 
     def choose_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Выбрать папку кадров")
@@ -1063,6 +1110,7 @@ class FocusWindow(QMainWindow):
             "findings_present": "Обнаружены признаки",
             "no_findings": "Признаков проблемы нет",
             "insufficient_view": "Недостаточно видно",
+            "skipped": "Анализ пропущен по условиям камеры",
         }
         if state not in labels and not error:
             error = "Сервер не указал результат кадра."
@@ -1101,7 +1149,7 @@ class FocusWindow(QMainWindow):
 
     def select_on_map(self, incident_id):
         self.tabs.setCurrentIndex(0)
-        for widget in (self.filter_group, self.filter_class, self.filter_status, self.filter_camera, self.filter_priority):
+        for widget in (self.filter_group, self.filter_class, self.filter_status, self.filter_camera):
             widget.blockSignals(True)
             widget.setCurrentIndex(0)
             widget.blockSignals(False)
