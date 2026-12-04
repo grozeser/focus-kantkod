@@ -31,3 +31,9 @@ jobs:
       - run: python contracts/export.py
       - run: git diff --exit-code -- contracts/openapi.yaml
       - run: python -m pytest -q -rs
+      - name: Build and start the macOS demo bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python packaging/build_macos.py --out dist/macos
+          dist/macos/Focus.app/Contents/MacOS/Focus --smoke --data-dir "$RUNNER_TEMP/focus-smoke"
