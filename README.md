@@ -2,7 +2,7 @@
 
 Хакатонный прототип рабочего места оператора. Приложение по расписанию получает кадры с разрешённой камеры, локально ищет городские проблемы и показывает кадры, на которых сложно оценить ситуацию.
 
-[Техническое задание v0.3](docs/requirements.md) содержит сценарии, распределение задач и критерии приёмки.
+[Актуальные исходники и запуск](https://github.com/grozeser/focus/tree/release/focus-v0.3.4) · [Техническое задание](docs/requirements.md)
 
 ## Работа команды
 
@@ -13,6 +13,8 @@
 
 | Версия | Где найти |
 | --- | --- |
+| v0.3.4, объединённое демо команды | [Установщик Windows x64 и SHA-256](https://github.com/grozeser/focus/releases/tag/v0.3.4) · [Совместимость и состав версии](https://github.com/grozeser/focus/blob/release/focus-v0.3.4/docs/integration-v034.md) |
+| v0.3.3, почтовый журнал и автоматические заявки | [Установщик Windows x64](https://github.com/grozeser/focus/releases/tag/v0.3.3-demo) |
 | v0.3.2, демо с контрольными кадрами | [Сборки Windows и macOS](https://github.com/grozeser/focus/actions/runs/47354065253) · [Исходники и инструкция сборки](https://github.com/grozeser/focus/tree/release/focus-v0.3.2) |
 | v0.3.1, маршрутизация заявок и новые сценарии камер | [Исходники](https://github.com/grozeser/focus/tree/v0.3.1) |
 | v0.3.0, Windows x64 с моделью | [Установщик из частей, инструкция и контрольные суммы](https://github.com/grozeser/focus/releases/tag/v0.3.0) |
