@@ -136,6 +136,27 @@ class VisionAdapterTest(unittest.TestCase):
         self.assertEqual(schema["$defs"]["Finding"]["properties"]["class_id"]["enum"], ["flooding"])
         self.assertIn("standing water", sent["messages"][0]["content"][1]["text"])
 
+    def test_container_engine_request_accepts_specialized_schema(self):
+        for single in (False, True):
+            with self.subTest(single=single), patch.object(adapter, "build_opener") as opener:
+                request = opener.return_value.open
+                response = request.return_value.__enter__.return_value
+                response.read.return_value = json.dumps({
+                    "choices": [{"message": {"content": '{"findings":[],"warnings":[]}'}}],
+                }).encode()
+                with Image.open(self.image) as image:
+                    result = adapter.ask_engine(
+                        "http://127.0.0.1:8080/v1/chat/completions", image, 4,
+                        agents=("overflowing_container",), single_container=single,
+                    )
+                sent = json.loads(request.call_args.args[0].data)
+                schema = sent["response_format"]["json_schema"]["schema"]
+                self.assertEqual(
+                    schema["$defs"]["ContainerFinding"]["properties"]["class_id"]["const"],
+                    "overflowing_container",
+                )
+                self.assertEqual(result.findings, [])
+
     def test_precipitation_prioritizes_water_without_removing_agents(self):
         with patch.object(adapter, "build_opener") as opener:
             request = opener.return_value.open

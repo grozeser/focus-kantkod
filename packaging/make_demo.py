@@ -8,6 +8,25 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 
+CATALOG_SHAPES = {
+    "wind_damage": [((80, 46, 120, 35, 122, 54, 95, 62), "#646e73")],
+    "pole_damage": [((86, 62, 94, 64, 107, 30, 101, 27), "#594d45"),
+                    ((78, 20, 84, 15, 103, 27, 98, 31), "#594d45")],
+    "hanging_wire": [((9, 23, 28, 38, 63, 54, 97, 40, 118, 23, 97, 43, 63, 57, 27, 40), "#292931")],
+    "snow_blockage": [((16, 73, 35, 57, 49, 49, 59, 54, 70, 51, 96, 59, 113, 73, 96, 79, 30, 79), "#e8f4fa")],
+    "roof_ice": [((63, 37, 127, 37, 127, 78, 63, 78), "#79696b"),
+                 ((58, 38, 84, 14, 127, 14, 127, 38), "#4d535c"),
+                 ((68, 38, 74, 38, 72, 53, 79, 38, 85, 38, 82, 57, 89, 38, 95, 38, 91, 52), "#deeffe")],
+    "road_sign_damage": [((96, 25, 99, 24, 114, 55, 111, 58), "#514d4d"),
+                         ((90, 14, 103, 19, 110, 31, 94, 33, 87, 25), "#b34e42")],
+    "unreadable_parking_sign": [((103, 16, 106, 16, 106, 66, 103, 66), "#59575a"),
+                                ((93, 16, 116, 16, 116, 42, 93, 42), "#335e9d"),
+                                ((91, 18, 110, 20, 117, 31, 108, 40, 94, 38), "#e9f1f3")],
+    "possible_serious_injury": [((38, 62, 45, 59, 49, 65, 66, 65, 77, 62, 78, 67, 68, 70,
+                                   81, 72, 79, 76, 61, 74, 46, 72, 42, 67), "#453f58")],
+}
+
+
 def make_demo(target: Path):
     target.mkdir(parents=True, exist_ok=True)
     cases = [
@@ -29,6 +48,14 @@ def make_demo(target: Path):
         ("16-blurred-container", "overflowing_container", (89, 21, 117, 48), "#446b46"),
         ("17-night-container", "overflowing_container", (89, 21, 117, 48), "#446b46"),
         ("18-empty-container", None, None, None),
+        ("19-wind-damage", "wind_damage", (79, 34, 123, 63), None),
+        ("20-damaged-pole", "pole_damage", (77, 14, 108, 65), None),
+        ("21-hanging-wire", "hanging_wire", (8, 22, 119, 58), None),
+        ("22-snow-blockage", "snow_blockage", (15, 48, 114, 80), None),
+        ("23-roof-ice", "roof_ice", (67, 36, 96, 58), None),
+        ("24-damaged-sign", "road_sign_damage", (86, 13, 115, 59), None),
+        ("25-unreadable-parking-sign", "unreadable_parking_sign", (90, 15, 118, 43), None),
+        ("26-possible-injury", "possible_serious_injury", (37, 58, 82, 77), None),
     ]
     fixtures = []
     for name, class_id, box, color in cases:
@@ -53,6 +80,9 @@ def make_demo(target: Path):
         elif class_id == "fallen_tree":
             draw.line((25, 63, 99, 51), fill=color, width=8)
             draw.line((73, 55, 96, 38, 92, 54, 100, 57), fill="#3c5447", width=4)
+        elif class_id in CATALOG_SHAPES:
+            for vertices, fill in CATALOG_SHAPES[class_id]:
+                draw.polygon(list(zip(vertices[::2], vertices[1::2])), fill=fill)
         elif name == "18-empty-container":
             draw.rectangle((89, 31, 116, 47), fill="#446b46")
             draw.line((88, 31, 118, 31), fill="#314632", width=2)

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import secrets
+from shutil import which
 import tempfile
 import warnings
 from contextlib import asynccontextmanager
@@ -164,7 +165,12 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout,
                       detailed_vision=detailed_vision)
     decoder = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
-    monitor = CameraMonitor(store, RtspDecoder(ffmpeg or payload / "ffmpeg" / decoder), image_dimensions)
+    bundled_decoder = payload / "ffmpeg" / decoder
+    if ffmpeg is None and not bundled_decoder.is_file():
+        system_decoder = which(decoder)
+        if system_decoder:
+            ffmpeg = Path(system_decoder)
+    monitor = CameraMonitor(store, RtspDecoder(ffmpeg or bundled_decoder), image_dimensions)
     planner = AnalysisPlanner(mock=mock)
     configured = {}
     dispatch = None

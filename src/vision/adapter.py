@@ -153,7 +153,7 @@ def ask_engine(endpoint, image, timeout, *, agents=None, recent_precipitation=Fa
         response_model = (SingleContainerResponse if single_container else ContainerResponse) if container_only else ModelResponse
     schema = response_model.model_json_schema()
     prompt = prompt or PROMPT
-    if not research_profile:
+    if not research_profile and not container_only:
         schema["$defs"]["Finding"]["properties"]["class_id"]["enum"] = (
             list(agents) if agents is not None else sorted(DEFAULT_AGENTS)
         )
