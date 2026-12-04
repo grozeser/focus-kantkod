@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, model_validator
 
 API_VERSION = "0.2.0"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 SCHEMA_VERSION = 2
 Interval = Annotated[int, Field(ge=1, le=3600)]
 Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]
@@ -24,6 +24,8 @@ class ClassId(StrEnum):
     overflowing_container = "overflowing_container"
     road_damage = "road_damage"
     fire_smoke = "fire_smoke"
+    informal_crossing = "informal_crossing"
+    streetlight_outage = "streetlight_outage"
 
 
 class Status(StrEnum):

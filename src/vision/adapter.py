@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 
 from src.vision.agents import EVENT_AGENTS
 
-ClassId = Literal["open_manhole", "flooding", "overflowing_container", "road_damage", "fire_smoke"]
+ClassId = Literal["open_manhole", "flooding", "overflowing_container", "road_damage", "fire_smoke",
+                  "informal_crossing", "streetlight_outage"]
 Reason = Literal["insufficient_view", "dark", "blurred", "obstructed", "distant", "uncertain_object"]
 Coordinate = Annotated[int, Field(strict=True, ge=0, le=1000)]
 Box = tuple[Coordinate, Coordinate, Coordinate, Coordinate]
@@ -28,7 +29,9 @@ flooding (pooled water on a road or footpath; exclude wet asphalt and reflection
 overflowing_container (waste above the rim or piled against the container),
 road_damage (clear pothole, crack or broken pavement; exclude joints, markings and shadows),
 fire_smoke (visible flame or distinct smoke plume; ambiguous steam, haze and reflections
-are not clear fire evidence).
+are not clear fire evidence),
+informal_crossing (a person visibly crossing the carriageway away from a marked crossing; exclude walking along the road and waiting at the curb),
+streetlight_outage (visible unlit street lamps at night when comparable nearby lamps are lit; exclude daylight and ambiguous views).
 Use detected for clear evidence, uncertain for a plausible object with ambiguous evidence.
 Give tight bbox_xyxy boxes as integers from 0 to 1000 relative to this image, in order
 left, top, right, bottom. Use warnings for darkness, blur, obstruction or distance that

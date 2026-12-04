@@ -174,6 +174,10 @@ def test_operator_flow_merges_splits_and_survives_restart(tmp_path, payload):
     ("07-clear", "no_findings"),
     ("08-poor-visibility", "insufficient_view"),
     ("09-alert-fire", "fire_smoke"),
+    ("10-crossing-first", "informal_crossing"),
+    ("11-crossing-second", "informal_crossing"),
+    ("12-one-dark-lamp", "streetlight_outage"),
+    ("13-dark-lamp-row", "streetlight_outage"),
 ])
 def test_mock_fixture_results(tmp_path, payload, name, expected):
     with client(tmp_path / "profile", payload) as api:
@@ -193,6 +197,11 @@ def test_urgent_card_requires_closure_evidence_and_keeps_after_photo(tmp_path, p
         assert wait_job(api, submit(api, original))["status"] == "done"
         incident_id = api.get(API + "/incidents").json()[0]["id"]
         patch(api, incident_id, "confirm")
+        denied = api.patch(API + f"/incidents/{incident_id}", json={"action": "close", "comment": "Проверено"})
+        assert denied.status_code == 409, denied.text
+        in_progress = patch(api, incident_id, "assign", service="ЕДДС")
+        assert in_progress["status"] == "assigned" and in_progress["service"] == "ЕДДС"
+        assert api.get(API + "/incidents", params={"status": "assigned"}).json()[0]["id"] == incident_id
         denied = api.patch(API + f"/incidents/{incident_id}", json={"action": "close"})
         assert denied.status_code == 409, denied.text
         denied = api.patch(API + f"/incidents/{incident_id}",

@@ -9,6 +9,8 @@ CLASSES = {
     "overflowing_container": "Переполненный контейнер",
     "road_damage": "Повреждение дороги",
     "fire_smoke": "Возможный пожар · дым или пламя",
+    "informal_crossing": "Переход вне разметки",
+    "streetlight_outage": "Погасшие фонари",
 }
 
 CATEGORIES = {
@@ -16,13 +18,31 @@ CATEGORIES = {
     "water": "Вода и коммунальные аварии",
     "sanitation": "Отходы и благоустройство",
     "emergency": "Чрезвычайные ситуации",
+    "lighting": "Наружное освещение",
     "other": "Другое",
 }
 
 CLASS_CATEGORIES = {
     "open_manhole": "roads", "road_damage": "roads", "flooding": "water",
     "overflowing_container": "sanitation", "fire_smoke": "emergency",
+    "informal_crossing": "roads", "streetlight_outage": "lighting",
 }
+
+SERVICE_BY_CLASS = {
+    "open_manhole": "Владелец инженерной сети",
+    "flooding": "Служба ливневого водоотвода",
+    "overflowing_container": "Региональный оператор ТКО",
+    "road_damage": "Дорожная служба",
+    "fire_smoke": "ЕДДС",
+    "informal_crossing": "Отдел организации дорожного движения",
+    "streetlight_outage": "Служба наружного освещения",
+}
+SERVICES = (*sorted(set(SERVICE_BY_CLASS.values())), "Городская диспетчерская")
+
+
+def recommended_service(incident):
+    return SERVICE_BY_CLASS.get(incident.get("class_id"), "Городская диспетчерская")
+
 
 PRIORITIES = {"urgent": "Срочно", "high": "Высокий", "normal": "Обычный"}
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2}
@@ -32,16 +52,16 @@ CITY_TIME = timezone(timedelta(hours=2))
 STATUSES = {
     "pending": "На проверке",
     "confirmed": "Подтверждён",
-    "assigned": "Назначен",
-    "closed": "Закрыт",
+    "assigned": "В работе",
+    "closed": "Устранено",
     "rejected": "Отклонён",
 }
 
 ACTIONS = {
     "confirm": "Подтвердить",
     "reject": "Отклонить",
-    "assign": "Назначить",
-    "close": "Закрыть",
+    "assign": "Направить в службу",
+    "close": "Подтвердить устранение",
     "correct": "Уточнить класс и координаты",
     "split": "Отделить наблюдение",
     "attach_after": "Добавлено фото после работ",
@@ -50,8 +70,8 @@ ACTIONS = {
 
 TRANSITIONS = {
     "pending": {"confirm": "confirmed", "reject": "rejected"},
-    "confirmed": {"assign": "assigned", "close": "closed"},
-    "assigned": {"close": "closed"},
+    "confirmed": {"assign": "assigned"},
+    "assigned": {"close": "closed", "assign": "assigned"},
 }
 
 COORDINATES = (20.5073, 54.7105)

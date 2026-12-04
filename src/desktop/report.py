@@ -20,8 +20,9 @@ def fill_options(box, prompt, items, selected=""):
 
 
 class HotspotReport(QWidget):
-    def __init__(self):
+    def __init__(self, *, crossings=False):
         super().__init__()
+        self.crossings = crossings
         self.records = []
         self.period = QComboBox()
         for code, label in (("month", "Месяц"), ("season", "Сезон"), ("year", "Год")):
@@ -69,13 +70,22 @@ class HotspotReport(QWidget):
         dates.addStretch()
         controls.addStretch()
         layout = QVBoxLayout(self)
-        title = QLabel("Проблемные места")
+        title = QLabel("Востребованные места перехода" if crossings else "Проблемные места")
         title.setObjectName("heading")
         layout.addWidget(title)
         layout.addLayout(controls)
         layout.addLayout(dates)
         layout.addWidget(self.summary)
         layout.addWidget(self.table, 1)
+        if crossings:
+            self.period.hide()
+            self.group.hide()
+            self.kind.hide()
+            self.table.setHorizontalHeaderLabels(
+                ["Место", "Подтверждённые наблюдения", "Срочные", "Устранено", "Тип", "Последний"]
+            )
+            for column in (2, 3, 4):
+                self.table.hideColumn(column)
         self.group.currentIndexChanged.connect(self.filter_types)
         for box in (self.period, self.kind, self.camera):
             box.currentIndexChanged.connect(self.render)
@@ -102,7 +112,8 @@ class HotspotReport(QWidget):
         start, end = period_bounds(period, now, anchor)
         rows = hotspot_rows(
             self.records, period, now=now, anchor=anchor, category_id=self.group.currentData(),
-            class_id=self.kind.currentData(), camera_id=self.camera.currentData(),
+            class_id="informal_crossing" if self.crossings else self.kind.currentData(),
+            camera_id=self.camera.currentData(),
             repeat_only=self.repeated.isChecked(),
         )
         self.table.setRowCount(len(rows))
@@ -118,6 +129,8 @@ class HotspotReport(QWidget):
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.table.setItem(index, column, cell)
         result = f"Мест: {len(rows)} · Уникальных подтверждённых инцидентов: {sum(row['count'] for row in rows)}."
+        if self.crossings:
+            result = f"Мест: {len(rows)} · Подтверждённых наблюдений: {sum(row['count'] for row in rows)}."
         if not rows:
             result = "По выбранным условиям мест нет."
         self.summary.setText(

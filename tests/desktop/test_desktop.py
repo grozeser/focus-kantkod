@@ -223,6 +223,9 @@ class DesktopTests(unittest.TestCase):
         again, _ = request(self.demo, "POST", "/demo/scenario", data={})
         self.assertEqual(again["id"], created["id"])
         request(self.demo, "PATCH", route, data={"action": "confirm"})
+        progress, error = request(self.demo, "PATCH", route, data={"action": "assign", "assigned_to": "ЕДДС"})
+        self.assertIsNone(error)
+        self.assertEqual(progress["status"], "assigned")
         _, error = request(self.demo, "PATCH", route, data={"action": "close"})
         self.assertIn("фото после", error)
         updated, error = request(
@@ -281,6 +284,25 @@ class DesktopTests(unittest.TestCase):
         previous = hotspot_rows(data, "month", now=now, anchor=december, repeat_only=False)
         self.assertEqual(previous[0]["count"], 1)
         self.assertEqual(previous[0]["latest"].month, 12)
+
+    def test_crossing_report_counts_only_confirmed_distinct_crossings_in_selected_month(self):
+        window = FocusWindow(self.demo, "", demo=True)
+        self.addCleanup(window.close)
+        report = window.crossing_report
+        current = datetime.now(CITY_TIME).isoformat()
+        example = {
+            "id": "crossing-1", "site_id": "site", "site_name": "Учебный участок", "camera_id": "cam",
+            "class_id": "informal_crossing", "status": "confirmed", "first_seen_at": current,
+        }
+        report.set_records([
+            example, dict(example), {**example, "id": "crossing-2", "status": "assigned"},
+            {**example, "id": "unconfirmed", "status": "pending"},
+            {**example, "id": "lights", "class_id": "streetlight_outage"},
+        ], {"cam": "Камера"})
+        self.assertEqual(report.table.rowCount(), 1)
+        self.assertEqual(report.table.item(0, 1).text(), "2")
+        window.open_in_progress()
+        self.assertEqual(window.filter_status.currentData(), "assigned")
 
     def test_urgent_banner_filters_and_after_frame_in_window(self):
         window = FocusWindow(self.demo, "", demo=True)

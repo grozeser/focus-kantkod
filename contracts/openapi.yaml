@@ -852,6 +852,8 @@ components:
       - overflowing_container
       - road_damage
       - fire_smoke
+      - informal_crossing
+      - streetlight_outage
       title: ClassId
     ErrorDetail:
       properties:
@@ -959,7 +961,7 @@ components:
         app_version:
           type: string
           title: App Version
-          default: 0.3.0
+          default: 0.3.1
         api_version:
           type: string
           title: Api Version

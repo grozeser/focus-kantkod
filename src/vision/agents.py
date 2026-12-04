@@ -27,6 +27,16 @@ EVENT_AGENTS = {
         "Look for a visible pothole, crack or broken pavement. Exclude joints, road markings and shadows.",
         "normal", "О2 / С2 · Проверить дефект и влияние на движение.",
     ),
+    "informal_crossing": EventAgent(
+        "Look for a person visibly crossing the carriageway outside a marked crossing. "
+        "Exclude waiting, walking along the road and unclear views of the crossing.",
+        "normal", "Подтвердить самостоятельное наблюдение для месячного отчёта.",
+    ),
+    "streetlight_outage": EventAgent(
+        "Look for unlit street lamps at night when comparable nearby lamps are lit. "
+        "Report whether one lamp or a row appears out. Exclude daylight, glare and unclear silhouettes.",
+        "normal", "Проверить опору и участок наружного освещения.",
+    ),
     "fire_smoke": EventAgent(
         "Look for visible flames or a distinct smoke plume. Treat steam, haze and reflections as ambiguous.",
         "urgent", "О3 / С3 · Проверить признаки дыма или пламени и действовать по протоколу дежурного.",

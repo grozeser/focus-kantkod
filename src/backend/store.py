@@ -84,7 +84,7 @@ TRANSITIONS = {
     "confirm": ({Status.review}, Status.confirmed),
     "reject": ({Status.review, Status.confirmed}, Status.rejected),
     "assign": ({Status.confirmed, Status.assigned}, Status.assigned),
-    "close": ({Status.confirmed, Status.assigned}, Status.closed),
+    "close": ({Status.assigned}, Status.closed),
 }
 JOIN_SECONDS = 60
 JOIN_IOU = 0.4

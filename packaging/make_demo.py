@@ -20,6 +20,10 @@ def make_demo(target: Path):
         ("07-clear", None, None, None),
         ("08-poor-visibility", None, None, None),
         ("09-alert-fire", "fire_smoke", (77, 12, 118, 62), "#a65036"),
+        ("10-crossing-first", "informal_crossing", (47, 42, 59, 64), "#edcb72"),
+        ("11-crossing-second", "informal_crossing", (67, 44, 80, 68), "#dd934f"),
+        ("12-one-dark-lamp", "streetlight_outage", (36, 9, 47, 69), 1),
+        ("13-dark-lamp-row", "streetlight_outage", (78, 9, 116, 69), 2),
     ]
     fixtures = []
     for name, class_id, box, color in cases:
@@ -27,7 +31,21 @@ def make_demo(target: Path):
         draw = ImageDraw.Draw(image)
         draw.polygon([(0, 88), (40, 28), (91, 28), (128, 88)], fill="#858987")
         draw.line([(65, 33), (62, 80)], fill="#ccd0b1", width=2)
-        if box:
+        if class_id == "streetlight_outage":
+            image = Image.blend(image, Image.new("RGB", image.size, "#0b111c"), 0.78)
+            draw = ImageDraw.Draw(image)
+            dark_lamps = {40} if color == 1 else {82, 105}
+            for x in (17, 40, 61, 82, 105):
+                draw.line((x, 65, x, 14, x + 7, 14), fill="#a0a9af", width=2)
+                light = "#242d35" if x in dark_lamps else "#ffda85"
+                draw.ellipse((x + 4, 12, x + 9, 16), fill=light)
+        elif class_id == "informal_crossing":
+            x, y = box[0] + 5, box[1]
+            draw.ellipse((x - 3, y, x + 3, y + 6), fill=color)
+            draw.line((x, y + 7, x, y + 14), fill=color, width=3)
+            draw.line((x - 4, y + 10, x, y + 9, x + 5, y + 11), fill=color, width=2)
+            draw.line((x - 5, y + 20, x, y + 14, x + 5, y + 19), fill=color, width=2)
+        elif box:
             adjusted = (box[0], box[1], box[2] - 1, box[3] - 1)
             if class_id == "overflowing_container":
                 draw.rectangle(adjusted, fill=color)
@@ -39,8 +57,14 @@ def make_demo(target: Path):
             image = Image.blend(image, Image.new("RGB", image.size, "#08090a"), 0.96)
         path = target / (name + ".png")
         image.save(path)
+        evidence = {
+            "10-crossing-first": "Учебный кадр: пешеход переходит проезжую часть вне разметки.",
+            "11-crossing-second": "Учебный кадр: отдельное наблюдение перехода вне разметки.",
+            "12-one-dark-lamp": "Учебный кадр: один фонарь погас, соседние светятся.",
+            "13-dark-lamp-row": "Учебный кадр: два соседних фонаря погасли, другие светятся.",
+        }.get(name, "Синтетический пример для проверки API.")
         findings = [{"class_id": class_id, "bbox_xyxy": box, "state": "detected",
-                     "evidence": "Синтетический пример для проверки API."}] if box else []
+                     "evidence": evidence}] if box else []
         fixtures.append({"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                          "result": {"frame_status": "insufficient_view" if poor else
                                     "findings_present" if findings else "no_findings", "findings": findings,

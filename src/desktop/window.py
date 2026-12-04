@@ -15,7 +15,8 @@ from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
 
 from .domain import (
     ACTIONS, CATEGORIES, CLASS_CATEGORIES, CLASSES, CLOSED,
-    PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, priority,
+    PRIORITIES, PRIORITY_ORDER, SERVICES, STATUSES, TRANSITIONS, category, city_time, priority,
+    recommended_service,
 )
 from .report import HotspotReport, fill_options
 from .monitoring import Monitoring
@@ -209,6 +210,8 @@ class FocusWindow(QMainWindow):
         self.tabs.addTab(self.map_panel, "Карта")
         self.report = HotspotReport()
         self.tabs.addTab(self.report, "Проблемные места")
+        self.crossing_report = HotspotReport(crossings=True)
+        self.tabs.addTab(self.crossing_report, "Переходы за месяц")
         if not self.demo:
             self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
@@ -259,6 +262,9 @@ class FocusWindow(QMainWindow):
                 box.addItem(name, key)
             box.currentIndexChanged.connect(self.filter_incident_types if box == self.filter_group else self.render_incidents)
             left_layout.addWidget(box)
+        work_filter = QPushButton("В работе")
+        work_filter.clicked.connect(self.open_in_progress)
+        left_layout.addWidget(work_filter)
         self.queue = QListWidget()
         self.queue.setAccessibleName("Очередь инцидентов")
         self.queue.setWordWrap(True)
@@ -430,7 +436,15 @@ class FocusWindow(QMainWindow):
         self.show_urgent()
 
     def update_report(self):
-        self.report.set_records(list(self.incidents.values()), {key: self.camera_name(key) for key in self.cameras})
+        records = list(self.incidents.values())
+        cameras = {key: self.camera_name(key) for key in self.cameras}
+        self.report.set_records(records, cameras)
+        self.crossing_report.set_records(records, cameras)
+
+    def open_in_progress(self):
+        for box in (self.filter_group, self.filter_class, self.filter_priority, self.filter_camera):
+            box.setCurrentIndex(0)
+        self.filter_status.setCurrentIndex(self.filter_status.findData("assigned"))
 
     def show_urgent(self):
         active = {
@@ -547,7 +561,9 @@ class FocusWindow(QMainWindow):
             "Последнее наблюдение " + display_time(incident.get("last_seen_at")),
         ]
         if incident.get("assigned_to"):
-            info.append("Служба " + str(incident["assigned_to"]))
+            info.append("Передано в " + str(incident["assigned_to"]))
+        else:
+            info.append("Предложенный получатель — " + recommended_service(incident))
         self.detail_info.setText(" · ".join(info))
         level, reason = priority(incident)
         self.priority_info.setText(("! " if level == "urgent" else "") + PRIORITIES[level] + " · " + str(reason))
@@ -709,16 +725,21 @@ class FocusWindow(QMainWindow):
                 choice.addItem(f"Кадр {index} · {row.get('observed_at', '')}", row["id"])
             form.addRow("Выделить отдельной карточкой", choice)
         elif action == "assign":
-            for name in ("Дорожная служба", "Коммунальная служба", "Диспетчерская служба", "ЕДДС"):
+            choice.setEditable(True)
+            for name in SERVICES:
                 choice.addItem(name, name)
-            form.addRow("Учебная служба" if self.demo else "Служба", choice)
+            choice.setCurrentText(self.current_incident.get("assigned_to") or recommended_service(self.current_incident))
+            form.addRow(text_label("Передача регистрируется в журнале «Фокуса».", "muted"))
+            form.addRow("Получатель", choice)
         comment = QPlainTextEdit()
         comment.setMaximumHeight(92)
         form.addRow("Комментарий", comment)
         if action == "close" and priority(self.current_incident)[0] in ("urgent", "high") and not self.current_incident.get("after_frame_id"):
             form.addRow(text_label("Приложите фото после работ или укажите причину его отсутствия.", "muted"))
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Сохранить")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(
+            "Направить" if action == "assign" else "Сохранить"
+        )
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -726,8 +747,14 @@ class FocusWindow(QMainWindow):
         if not dialog.exec():
             return
         data = {"action": action, "comment": comment.toPlainText().strip()[:1000]}
-        if action in ("correct", "assign"):
-            data["class_id" if action == "correct" else "assigned_to"] = choice.currentData()
+        if action == "assign":
+            service = choice.currentText().strip()
+            if not 1 <= len(service) <= 120:
+                self.notice.setText("Укажите получателя длиной до 120 символов.")
+                return
+            data["assigned_to"] = service
+        if action == "correct":
+            data["class_id"] = choice.currentData()
         if action == "split":
             data["finding_id"] = choice.currentData()
         if action == "correct" and (latitude.isModified() or longitude.isModified()):
@@ -743,7 +770,8 @@ class FocusWindow(QMainWindow):
         self.apply_action.setEnabled(False)
 
         def finish(_updated, error):
-            self.notice.setText(error or "Решение сохранено.")
+            message = "Направлено. Заявка в очереди «В работе»." if action == "assign" else "Решение сохранено."
+            self.notice.setText(error or message)
             if error and revision == self.detail_revision:
                 self.apply_action.setEnabled(True)
             elif not error:
