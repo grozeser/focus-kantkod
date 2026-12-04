@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "city-camera-export-2026-11-25-part-02",
+      "description": "Часть 2 из 6 предоставленной разовой выгрузки «Безопасного города»",
+      "purpose": "Локальный инвентарь и предварительный просмотр",
+      "training_allowed": null,
+      "cloud_training_allowed": null,
+      "redistribution_allowed": null,
+      "frames_indexed": 234749,
+      "cameras_indexed": 673,
+      "pilot_frames": 2692,
+      "license_or_agreement": null
+    },
+    {
+      "id": "focus-synthetic-smoke-v1",
+      "description": "Оригинальные иллюстрации, генерируемые training.make_smoke_data",
+      "purpose": "Проверка анализа, формата данных и короткого цикла обучения",
+      "training_allowed": true,
+      "cloud_training_allowed": true,
+      "redistribution_allowed": true
+    },
+    {
+      "id": "focus-synthetic-container-v1",
+      "description": "Оригинальные иллюстрации для training.make_container_pilot",
+      "purpose": "Короткий LoRA-прогон по переполненным контейнерам и сложным отрицательным кадрам",
+      "training_allowed": true,
+      "cloud_training_allowed": true,
+      "redistribution_allowed": true
+    }
+  ]
+}

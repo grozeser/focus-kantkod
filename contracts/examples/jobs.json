@@ -1,0 +1,6 @@
+[
+  {"id":"b4353215-dc7f-46c2-a20d-fc13357cfe26","frame_id":"d9dc8b2d-d874-4a89-b7c6-8ec9c384b610","status":"queued","model_version":null,"result":null,"error_code":null},
+  {"id":"b4353215-dc7f-46c2-a20d-fc13357cfe26","frame_id":"d9dc8b2d-d874-4a89-b7c6-8ec9c384b610","status":"running","model_version":"fixture-1","result":null,"error_code":null},
+  {"id":"b4353215-dc7f-46c2-a20d-fc13357cfe26","frame_id":"d9dc8b2d-d874-4a89-b7c6-8ec9c384b610","status":"done","model_version":"fixture-1","result":{"frame_status":"no_findings","findings":[]},"error_code":null},
+  {"id":"b4353215-dc7f-46c2-a20d-fc13357cfe26","frame_id":"d9dc8b2d-d874-4a89-b7c6-8ec9c384b610","status":"failed","model_version":"fixture-1","result":null,"error_code":"analysis_timeout"}
+]

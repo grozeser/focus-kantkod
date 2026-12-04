@@ -1,0 +1,11 @@
+{
+  "frame_status": "findings_present",
+  "findings": [
+    {
+      "class_id": "flooding",
+      "bbox_xyxy": [21, 52, 77, 68],
+      "state": "detected",
+      "evidence": "Синтетический пример для проверки API."
+    }
+  ]
+}

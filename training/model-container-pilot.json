@@ -1,0 +1,39 @@
+{
+  "version": "qwen3-vl-2b-container-pilot-q4-k-m-b8188",
+  "status": "experimental",
+  "base_model": "Qwen/Qwen3-VL-2B-Instruct",
+  "base_revision": "89644892e4d85e24eaac8bacfd4f463576704203",
+  "llama_cpp_revision": "36a7a6589",
+  "adapter": "src.vision.adapter:analyze",
+  "files": {
+    "engine_archive": {
+      "url": "https://github.com/ggml-org/llama.cpp/releases/download/b8188/llama-b8188-bin-win-cpu-x64.zip",
+      "sha256": "416eca21b3082d2515a5bf90bcd61f95db5ebeb1cfee10aeac5d709b93b3eb1a"
+    },
+    "engine": {
+      "filename": "llama-server.exe",
+      "sha256": "cb490ac48c5179df1ad67cf177f2e19b01c4894d9268972b33144efec1feccb8"
+    },
+    "model": {
+      "filename": "focus-containers-q4-k-m.gguf",
+      "sha256": "f0c6c81b6869443f66a33e1750dd3f7a4e1498e66a81d75bc8792c7866a04efb"
+    },
+    "projector": {
+      "filename": "focus-containers-mmproj-q8_0.gguf",
+      "sha256": "b77d9d9851a47a6099481c0e684bee78dbce4d07091ab24da8b3c0016f90c55c"
+    },
+    "f16_local_reference": {
+      "filename": "focus-containers-f16.gguf",
+      "sha256": "4a56b82e9e7d4459672280b0cfb6134666829dec9789e6de28e9c4eb901c2020"
+    },
+    "lora": {
+      "filename": "focus-container-lora-v0.1.0.tar.gz",
+      "url": "https://github.com/grozeser/focus/releases/download/vision-container-pilot-v0.1.0/focus-container-lora-v0.1.0.tar.gz",
+      "sha256": "4eaaeb2e5f31bd34aedb8bed2cbffd31bfcab0cd05c3d5b0da7dca2f30da6a1a"
+    }
+  },
+  "licenses": {
+    "model_and_projector": "Apache-2.0",
+    "llama_cpp": "MIT"
+  }
+}

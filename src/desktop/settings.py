@@ -1,0 +1,110 @@
+from pathlib import Path
+
+from PySide6.QtCore import QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QCheckBox, QFormLayout, QLabel, QPushButton, QSpinBox, QTabWidget, QTextBrowser,
+    QVBoxLayout, QWidget,
+)
+
+
+HELP = """
+<h2>Работа с «Фокусом»</h2>
+<p>«Фокус» ищет открытый люк, затопление, переполненный контейнер, повреждение дороги,
+дым или пламя, переход вне разметки и погасшие фонари. Итоговое решение принимает оператор.
+Режим контрольных кадров использует синтетические изображения и заранее заданные ответы.</p>
+<h3>Камеры и кадры</h3>
+<p>Во вкладке «Камеры и проверка» выберите разрешённую камеру, задайте интервал и включите
+мониторинг. Кнопка захвата запрашивает один кадр. При обрыве связи проверьте источник и состояние
+камеры. Для ручной проверки откройте «Кадры», выберите JPG/PNG или папку и запустите анализ.</p>
+<h3>Предупреждения и инциденты</h3>
+<p>«Недостаточно видно» означает, что нужный участок не удалось оценить. Откройте предупреждение,
+проверьте причину и кадр. Можно запросить свежий кадр, отметить предупреждение обработанным или
+оформить инцидент вручную. В инциденте сравните исходник и рамку, проверьте повторные наблюдения,
+подтвердите сигнал и выберите «Направить в службу». Получателя можно исправить перед отправкой.
+Заявка появится в «В работе». После проверки результата выберите «Подтвердить устранение»,
+при необходимости приложив фото или пояснение. Действия сохраняются в местном журнале.</p>
+<h3>Карта и проблемные места</h3>
+<p>Для карты нужны интернет и ключ Яндекс Карт, настроенный при развёртывании. Без карты используйте
+списки камер и инцидентов. Во вкладке «Проблемные места» можно отфильтровать повторяющиеся проблемы
+по периоду и категории. Вкладка «Переходы за месяц» показывает подтверждённые самостоятельные
+наблюдения перехода вне разметки по участкам. Повторные кадры одной карточки учитываются один раз.</p>
+<h3>Ошибки и данные</h3>
+<p>Если модель недоступна, проверьте её статус в заголовке и обратитесь к администратору установки.
+Карточки и сохранённые кадры доступны при отказе модели. Рабочий и демонстрационный режимы по
+умолчанию используют разные профили. Путь текущего профиля указан во вкладке «Данные и приватность».</p>
+"""
+
+
+class SettingsPanel(QTabWidget):
+    refresh_changed = Signal(int)
+    map_changed = Signal(bool)
+
+    def __init__(self, profile: Path | None):
+        super().__init__()
+        self.settings = QSettings(str(profile / "preferences.ini"), QSettings.Format.IniFormat) if profile else None
+
+        general = QWidget()
+        form = QFormLayout(general)
+        self.refresh = QSpinBox()
+        self.refresh.setRange(5, 60)
+        self.refresh.setSuffix(" с")
+        self.refresh.setValue(self.read("interface/refresh_seconds", 5, int))
+        self.refresh.valueChanged.connect(self.save_refresh)
+        form.addRow("Обновление журнала и статусов камер", self.refresh)
+        form.addRow(self.paragraph("Интервал захвата настраивается отдельно у каждой камеры."))
+        self.addTab(general, "Общие")
+
+        privacy = QWidget()
+        layout = QVBoxLayout(privacy)
+        self.online_map = QCheckBox("Разрешить подключение к Яндекс Картам")
+        self.online_map.setChecked(self.read("privacy/online_map", True, bool))
+        self.online_map.toggled.connect(self.save_map)
+        layout.addWidget(self.online_map)
+        layout.addWidget(self.paragraph(
+            "При открытии онлайн-карты внешний сервис получает сетевой запрос. Карта отображает "
+            "координаты, типы и подписи точек. Изображения и токен локального API остаются в приложении."
+        ))
+        layout.addWidget(self.paragraph(
+            "Кадры, SQLite и журналы хранятся в локальном профиле. Используйте разрешённые источники. "
+            "Организация, которая обрабатывает данные, определяет правовое основание, круг доступа, "
+            "сроки хранения и порядок удаления. Автоматическая очистка кадров в этой версии отсутствует."
+        ))
+        if profile:
+            path = self.paragraph(str(profile))
+            path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            path.setAccessibleName("Расположение профиля данных")
+            layout.addWidget(path)
+            folder = QPushButton("Открыть папку профиля")
+            folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(profile))))
+            layout.addWidget(folder, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch(1)
+        self.addTab(privacy, "Данные и приватность")
+
+        help_view = QTextBrowser()
+        help_view.setAccessibleName("Справка по работе с приложением")
+        help_view.setHtml(HELP)
+        self.addTab(help_view, "Справка")
+
+    @staticmethod
+    def paragraph(text):
+        label = QLabel(text)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setWordWrap(True)
+        return label
+
+    def read(self, key, default, kind):
+        try:
+            return self.settings.value(key, default, type=kind) if self.settings is not None else default
+        except (TypeError, ValueError):
+            return default
+
+    def save_refresh(self, seconds):
+        if self.settings is not None:
+            self.settings.setValue("interface/refresh_seconds", seconds)
+        self.refresh_changed.emit(seconds)
+
+    def save_map(self, enabled):
+        if self.settings is not None:
+            self.settings.setValue("privacy/online_map", enabled)
+        self.map_changed.emit(enabled)

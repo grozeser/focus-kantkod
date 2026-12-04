@@ -1,0 +1,74 @@
+#ifndef BuildDir
+  #error BuildDir is required
+#endif
+#ifndef AppVersion
+  #error AppVersion is required
+#endif
+
+[Setup]
+#ifdef ProbeBuild
+AppId={{1C929E50-1BD1-4781-ADD1-96B054F9EA73}
+AppName=Focus API Preview
+DefaultDirName={localappdata}\Programs\Focus API Preview
+UninstallDisplayName=Focus API Preview
+#elif defined(VisionPreviewBuild)
+AppId={{04C7548E-17B0-4498-8274-FCCD0996CC5E}
+AppName=Focus Vision Preview
+DefaultDirName={localappdata}\Programs\Focus Vision Preview
+UninstallDisplayName=Focus Vision Preview
+#elif defined(WorkstationPreviewBuild)
+AppId={{629802A7-A546-4E97-A257-8FF75665C481}
+AppName=Focus Workstation Preview
+DefaultDirName={localappdata}\Programs\Focus Workstation Preview
+UninstallDisplayName=Focus Workstation Preview
+#else
+AppId={{5914A91A-CCB6-430C-8C3B-EE18C7B26AAE}
+AppName=Focus
+DefaultDirName={localappdata}\Programs\Focus
+#endif
+
+AppVersion={#AppVersion}
+#ifdef BrandIcon
+SetupIconFile={#BrandIcon}
+#endif
+CreateUninstallRegKey=RegisterInstall
+DefaultGroupName=Focus
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+DisableProgramGroupPage=yes
+#ifdef VisionPreviewBuild
+Compression=none
+#elif defined(WorkstationPreviewBuild)
+Compression=lzma2/fast
+SolidCompression=yes
+#else
+Compression=lzma2/fast
+SolidCompression=no
+#endif
+DiskSpanning=no
+OutputBaseFilename=Setup
+CloseApplications=yes
+RestartApplications=no
+WizardStyle=modern
+
+[Files]
+Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+#ifdef ProbeBuild
+Name: "{autoprograms}\Focus API Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock --backend-only"; WorkingDir: "{app}"; Check: RegisterInstall
+#elif defined(VisionPreviewBuild)
+Name: "{autoprograms}\Focus Vision Preview"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
+#elif defined(WorkstationPreviewBuild)
+Name: "{autoprograms}\Focus Workstation Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
+#else
+Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
+#endif
+
+[Code]
+function RegisterInstall: Boolean;
+begin
+  Result := ExpandConstant('{param:LOCALTEST|0}') <> '1';
+end;
