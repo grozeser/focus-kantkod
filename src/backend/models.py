@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, StringConstraints, model_validator
 
 API_VERSION = "0.2.0"
-APP_VERSION = "6.0.0"
+APP_VERSION = "6.0.1"
 SCHEMA_VERSION = 4
 EMERGENCY_CLASSES = frozenset({"fire_smoke", "hanging_wire", "possible_serious_injury"})
 Interval = Annotated[int, Field(ge=1, le=3600)]

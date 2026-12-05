@@ -1515,7 +1515,7 @@ components:
         app_version:
           type: string
           title: App Version
-          default: 6.0.0
+          default: 6.0.1
         api_version:
           type: string
           title: Api Version

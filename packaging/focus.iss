@@ -54,7 +54,9 @@ RestartApplications=no
 WizardStyle=modern
 
 [Files]
-Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BuildDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "\payload\weights\*.gguf"
+
+Source: "{#BuildDir}\payload\weights\*.gguf"; DestDir: "{app}\payload\weights"; Flags: ignoreversion nocompression skipifsourcedoesntexist
 
 [Icons]
 #ifdef ProbeBuild
@@ -65,7 +67,11 @@ Name: "{autoprograms}\Focus Vision Preview"; Filename: "{app}\Focus.exe"; Workin
 Name: "{autoprograms}\Focus Workstation Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
 #else
 Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
-Name: "{autoprograms}\Focus Демо"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
+Name: "{autoprograms}\Focus Демо"; Filename: "{app}\Focus.exe"; Parameters: "--real --data-dir ""{localappdata}\Focus\QwenDemo"""; WorkingDir: "{app}"; Check: RegisterInstall
+#ifdef BundledLora
+Name: "{autoprograms}\Focus Демо LoRA"; Filename: "{app}\Focus.exe"; Parameters: "--lora --data-dir ""{localappdata}\Focus\LoRADemo"""; WorkingDir: "{app}"; Check: RegisterInstall
+#endif
+Name: "{autoprograms}\Focus Контрольные кадры"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
 #endif
 
 [Code]

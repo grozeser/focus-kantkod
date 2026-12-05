@@ -582,11 +582,17 @@ class FocusWindow(QMainWindow):
             self.fixtures_button.setVisible(self.demo_directory is not None)
             self.mail_fixtures.setVisible(self.demo_directory is not None)
         else:
+            version = str(result.get("model_version") or "").casefold()
+            name = "Модель"
+            if "lora" in version:
+                name = "Qwen3-VL + LoRA"
+            elif version.startswith(("focus-catalog-base", "qwen")):
+                name = "Qwen3-VL"
             message = {
-                "ready": "Локальная модель готова",
-                "starting": "Модель запускается…",
-                "unavailable": "Модель недоступна",
-            }.get(result.get("status"), "Проверка модели")
+                "ready": f"{name} · готова",
+                "starting": f"{name} запускается…",
+                "unavailable": f"{name} недоступна",
+            }.get(state, "Проверка модели")
         self.health.setText(message)
         if self.notice.text() == CONNECTING and not error and isinstance(result, dict):
             self.notice.setText("Локальный сервер подключён")

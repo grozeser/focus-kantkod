@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from src.vision.adapter import NoRedirect
 from .models import Health, VisionResult
 from src.vision.catalog import ACTIVE_FAMILIES, available_scenarios
-from .model_update import active_model
+from .model_update import VERSION, active_model
 
 LOGGER = logging.getLogger(__name__)
 MOCK_VERSION = "fixture-1"
@@ -36,8 +36,17 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def payload_manifest(root, installed=None):
+def payload_file(root, manifest, key):
+    path = (root / manifest[key]).resolve()
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        raise FileNotFoundError(key)
+    return path
+
+
+def payload_manifest(root, installed=None, *, use_lora=False):
     manifest = read_json(root / "model.json")
+    if installed and use_lora:
+        raise ValueError("Bundled LoRA requires the bundled base model")
     if installed:
         manifest["version"] = installed["version"]
         manifest["image_edge"] = installed["image_edge"]
@@ -47,12 +56,27 @@ def payload_manifest(root, installed=None):
         if installed and key in installed:
             manifest[key] = installed[key]
             continue
-        path = (root / manifest[key]).resolve()
-        if not path.is_relative_to(root.resolve()) or not path.is_file():
-            raise FileNotFoundError(key)
-        manifest[key] = path
+        manifest[key] = payload_file(root, manifest, key)
     if len({manifest[key] for key in MANIFEST_FILES}) != len(MANIFEST_FILES):
         raise ValueError("Manifest files must be distinct")
+    if use_lora:
+        path = payload_file(root, manifest, "lora")
+        version = manifest["lora_version"]
+        digest = manifest["sha256"]["lora"]
+        if (
+            path.suffix.lower() != ".gguf" or path in {manifest[key] for key in MANIFEST_FILES}
+            or not isinstance(version, str) or not VERSION.fullmatch(version) or version == manifest["version"]
+            or not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
+        ):
+            raise ValueError("Invalid bundled LoRA manifest")
+        with path.open("rb") as handle:
+            if handle.read(4) != b"GGUF":
+                raise ValueError("LoRA weights must use GGUF")
+            handle.seek(0)
+            if hashlib.file_digest(handle, "sha256").hexdigest() != digest.lower():
+                raise ValueError("Incorrect SHA-256 for lora")
+        manifest["lora"] = path
+        manifest["version"] = version
     return manifest
 
 
@@ -88,12 +112,13 @@ class AnalysisError(Exception):
 
 
 class Runtime:
-    def __init__(self, *, mock, payload, logs=None, timeout=90, detailed_vision=False):
+    def __init__(self, *, mock, payload, logs=None, timeout=90, detailed_vision=False, use_lora=False):
         self.mock = mock
         self.payload = payload
         self.logs = logs
         self.timeout = timeout
         self.detailed_vision = detailed_vision
+        self.use_lora = use_lora
         self.image_edge = 768
         self.model_version = MOCK_VERSION if mock else None
         self.status = "ready" if mock else "starting"
@@ -110,8 +135,8 @@ class Runtime:
         if self.mock:
             return
         try:
-            installed = active_model(self.logs.parent) if self.logs is not None else None
-            manifest = payload_manifest(self.payload, installed)
+            installed = active_model(self.logs.parent) if self.logs is not None and not self.use_lora else None
+            manifest = payload_manifest(self.payload, installed, use_lora=self.use_lora)
         except (OSError, ValueError, KeyError, TypeError):
             self.status, self.error_code = "unavailable", "model_files_unavailable"
             LOGGER.warning("Model payload is unavailable at %s", self.payload)
@@ -139,11 +164,12 @@ class Runtime:
             projector_path = manifest["projector"]
             if projector_path.is_relative_to(working_dir):
                 projector_path = projector_path.relative_to(working_dir)
+            lora_args = ["--lora", os.path.relpath(manifest["lora"], working_dir)] if self.use_lora else []
             self.logs.mkdir(parents=True, exist_ok=True)
             with (self.logs / "llama.log").open("wb") as log:
                 self.process = subprocess.Popen(
                     [str(manifest["engine"]), "--host", "127.0.0.1", "--port", str(port),
-                     "--model", model_path, "--mmproj", str(projector_path),
+                     "--model", model_path, "--mmproj", str(projector_path), *lora_args,
                      "--parallel", "1", "--ctx-size", "4096", "--cache-ram", str(PROMPT_CACHE_MIB), "--no-webui"],
                     cwd=working_dir, env=env, stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT, creationflags=hidden_process_flags(),

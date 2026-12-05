@@ -6,6 +6,7 @@ from pathlib import Path
 from shutil import copytree
 
 from make_demo import make_demo
+from src.backend.runtime import read_json
 from python_licenses import collect, write_qt_notice
 from validate_payload import validate
 
@@ -68,6 +69,8 @@ def build(args):
         print(published)
         return
     defines = [f"/DBuildDir={bundle}", f"/DAppVersion={APP_VERSION}", f"/O{out}"]
+    if args.payload and read_json(payload / "model.json").get("lora"):
+        defines.append("/DBundledLora")
     if args.probe:
         defines.append("/DProbeBuild")
     elif args.vision_preview:

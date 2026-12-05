@@ -272,6 +272,17 @@ class DesktopTests(unittest.TestCase):
             for item in view.scene().items()
         ))
 
+    def test_health_distinguishes_qwen_lora_and_control_frames(self):
+        window = FocusWindow(self.demo, "", demo=False)
+        self.addCleanup(window.close)
+        for mode, version, title in (
+            ("real", "focus-catalog-base-q4-512", "Qwen3-VL · готова"),
+            ("real", "focus-urban-catalog-expanded-lora", "Qwen3-VL + LoRA · готова"),
+            ("mock", "fixture-1", "Тестовый режим · ответы по контрольным кадрам"),
+        ):
+            window.show_health({"status": "ready", "mode": mode, "model_version": version}, None)
+            self.assertEqual(window.health.text(), title)
+
     def test_import_result_keeps_findings_with_limited_visibility(self):
         window = FocusWindow(self.demo, "", demo=False)
         self.addCleanup(window.close)

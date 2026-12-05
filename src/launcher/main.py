@@ -112,6 +112,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mock", action="store_true", help="Test mode using bundled fixtures")
     mode.add_argument("--real", action="store_true", help="Use the local model in a preview build")
+    mode.add_argument("--lora", action="store_true", help="Run the bundled Qwen model with the bundled LoRA")
     parser.add_argument("--backend-only", action="store_true", help="Run API in the foreground")
     parser.add_argument("--smoke", action="store_true", help="Query health and close all local processes")
     parser.add_argument("--port", type=int, default=0, help="Loopback port. 0 selects a free port.")
@@ -137,11 +138,13 @@ def main():
     if args.backend_only and args.smoke:
         parser.error("--backend-only and --smoke are mutually exclusive")
     payload = (args.payload or default_payload()).resolve()
-    mock = args.mock or (not args.real and (payload / "mock-preview").is_file())
+    mock = args.mock or (not (args.real or args.lora) and (payload / "mock-preview").is_file())
     data_dir = (args.data_dir or default_profile(mock)).resolve()
     if args.install_model or args.use_bundled_model:
         if mock:
             parser.error("Model installation requires the regular profile, not --mock.")
+        if args.lora:
+            parser.error("--lora cannot be combined with model installation or reset.")
         try:
             with profile_lock(data_dir):
                 if args.install_model:
@@ -157,7 +160,7 @@ def main():
     ffmpeg = args.ffmpeg.resolve(strict=True) if args.ffmpeg else None
     app = create_app(data_dir, payload, token, mock=mock, ffmpeg=ffmpeg, direct_mail=True,
                      detailed_vision=args.detailed_vision, seed_demo=not (args.backend_only or args.smoke),
-                     require_confirmation=True)
+                     require_confirmation=True, use_lora=args.lora)
     server = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=5,
     ))
