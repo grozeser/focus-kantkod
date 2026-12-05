@@ -289,7 +289,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.close)
         window.show()
         self.assertTrue(window.isVisible())
-        await_call(lambda done: QTimer.singleShot(400, lambda: done(None, None)))
+        wait_until(lambda: window.queue.count() == 1)
         self.assertEqual(window.queue.count(), 1)  # Older fixture classes are outside the approved catalog.
         bad = Path(self.directory.name) / "битый.png"
         bad.write_bytes(b"not an image")
@@ -298,14 +298,14 @@ class DesktopTests(unittest.TestCase):
         window.add_files([str(valid), str(bad), str(valid)])
         self.assertEqual(window.import_list.count(), 2)
         window.analyze_button.click()
-        await_call(lambda done: QTimer.singleShot(450, lambda: done(None, None)))
-        outcomes = [
-            window.import_list.item(index).data(ROLE).get("state")
-            for index in range(window.import_list.count())
-        ]
-        self.assertEqual(outcomes, ["done", "failed"])
+        def outcomes():
+            return [window.import_list.item(index).data(ROLE).get("state")
+                    for index in range(window.import_list.count())]
+
+        wait_until(lambda: all(state in {"done", "failed"} for state in outcomes()))
+        self.assertEqual(outcomes(), ["done", "failed"])
         window.select_incident("incident-2")
-        await_call(lambda done: QTimer.singleShot(300, lambda: done(None, None)))
+        wait_until(lambda: window.current_incident and window.current_incident["id"] == "incident-2")
         self.assertEqual(window.tabs.currentIndex(), 0)
         self.assertEqual(window.current_incident["class_id"], "flooding")
         self.assertEqual(window.current_incident["observation_count"], 3)
