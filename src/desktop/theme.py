@@ -81,14 +81,18 @@ QToolButton#navigation {
 }
 QToolButton#navigation:hover { background: rgba(255, 228, 231, 104); }
 QToolButton#navigation:checked { background: #eec6cd; color: #40192a; border-color: #fff1f3; }
-QPushButton, QComboBox, QLineEdit, QSpinBox, QDateEdit {
+QPushButton, QComboBox, QLineEdit, QSpinBox, QDateEdit, QToolButton#periodButton {
     background: #eacbd0; color: #3d1826; border: 1px solid rgba(255, 245, 245, 112);
     border-radius: 9px; min-height: 22px; padding: 4px 8px;
 }
 QComboBox { padding-right: 16px; }
 QComboBox::drop-down { border: 0; width: 22px; }
 QComboBox::down-arrow { image: url("@ARROW@"); width: 12px; height: 12px; }
-QPushButton:hover, QComboBox:hover { background: #f9e3e6; }
+QPushButton:hover, QComboBox:hover, QToolButton#periodButton:hover { background: #f9e3e6; }
+QToolButton#periodButton::menu-indicator { image: none; width: 0; }
+QScrollArea#placeDetails, QWidget#placeDetailsViewport, QWidget#placeDetailsContent {
+    background: #73374d; border: 0; border-radius: 12px;
+}
 QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled {
     background: #d9b9c0; color: #664852; border-color: rgba(255, 230, 231, 65);
 }

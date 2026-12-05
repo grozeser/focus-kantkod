@@ -222,59 +222,6 @@ def queue_status(incident, now):
     return "routing"
 
 
-def period_start(period, now):
-    if period == "month":
-        return datetime(now.year, now.month, 1, tzinfo=CITY_TIME)
-    if period == "year":
-        return datetime(now.year, 1, 1, tzinfo=CITY_TIME)
-    if now.month in (1, 2):
-        return datetime(now.year - 1, 12, 1, tzinfo=CITY_TIME)
-    month = 12 if now.month == 12 else (now.month // 3) * 3
-    return datetime(now.year, month, 1, tzinfo=CITY_TIME)
-
-
-def period_bounds(period, now, anchor=None):
-    start = period_start(period, anchor or now)
-    span = {"month": 1, "season": 3, "year": 12}[period]
-    year, month = divmod(start.year * 12 + start.month - 1 + span, 12)
-    next_start = datetime(year, month + 1, 1, tzinfo=CITY_TIME)
-    return start, min(now, next_start - timedelta(microseconds=1))
-
-
-def hotspot_rows(incidents, period, *, now=None, anchor=None, category_id="", class_id="", camera_id="", repeat_only=True):
-    now = now or datetime.now(CITY_TIME)
-    start, end = period_bounds(period, now, anchor)
-    groups = {}
-    seen = set()
-    for item in incidents:
-        event = item.get("id")
-        observed = city_time(item.get("first_seen_at"))
-        camera = item.get("camera_id")
-        site = item.get("site_id") or item.get("site_name") or camera
-        if (
-            not event or event in seen or not site or not observed or not start <= observed <= end
-            or item.get("status") not in {"confirmed", "assigned", "closed"}
-            or (category_id and category(item) != category_id)
-            or (class_id and item.get("class_id") != class_id)
-            or (camera_id and str(camera) != camera_id)
-        ):
-            continue
-        seen.add(event)
-        row = groups.setdefault(site, {
-            "site": item.get("site_name") or f"Камера {camera or site}",
-            "count": 0, "urgent": 0, "closed": 0, "classes": set(), "latest": observed,
-        })
-        row["count"] += 1
-        row["urgent"] += priority(item)[0] == "urgent"
-        row["closed"] += item.get("status") == "closed"
-        row["classes"].add(CLASSES.get(item.get("class_id"), "Другое"))
-        row["latest"] = max(row["latest"], observed)
-    return sorted(
-        (row for row in groups.values() if not repeat_only or row["count"] >= 2),
-        key=lambda row: (-row["count"], -row["urgent"], row["site"]),
-    )
-
-
 def same_observation(incident, signal):
     observed = city_time(signal.get("captured_at"))
     previous = city_time(incident.get("last_seen_at"))

@@ -10,17 +10,18 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from PySide6.QtCore import QEventLoop, QPoint, QTimer
+from PySide6.QtCore import QDate, QEventLoop, QPoint, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtNetwork import QNetworkProxy
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDateEdit, QDialogButtonBox, QFileDialog, QPushButton
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from desktop.api import RemoteApi
 from desktop.demo import DemoApi
-from desktop.domain import CITY_TIME, hotspot_rows, incident_clock, priority, queue_status, same_observation
+from desktop.domain import CITY_TIME, incident_clock, priority, queue_status, same_observation
 from desktop.monitoring import Monitoring
+from desktop.report import PeriodButton, problem_places
 from desktop.window import FocusWindow, FramePreview, ROLE, display_time
 from desktop.yandex_map import ROOT, YandexMap
 
@@ -110,10 +111,16 @@ class DesktopTests(unittest.TestCase):
         for active in filters:
             active.engaged.emit()
             self.assertEqual([box for box in filters if box.property("featured")], [active])
-        execution_tab = window.tabs.indexOf(window.execution_report)
-        self.assertFalse(window.navigation.button(execution_tab).icon().isNull())
-        window.navigation.button(execution_tab).click()
-        self.assertIs(window.tabs.currentWidget(), window.execution_report)
+        self.assertEqual([button.accessibleName() for button in window.navigation.buttons()],
+                         ["Инциденты", "Почта", "Карта", "Настройки"])
+        map_index = window.tabs.indexOf(window.map_panel)
+        window.navigation.button(map_index).click()
+        self.assertIs(window.tabs.currentWidget(), window.map_panel)
+        places = next(button for button in window.map_panel.findChildren(QPushButton)
+                      if button.text() == "Проблемные места")
+        places.click()
+        self.assertIs(window.tabs.currentWidget(), window.report)
+        self.assertEqual(window.navigation.checkedId(), map_index)
         window.open_settings()
         self.assertEqual(window.navigation.checkedId(), window.tabs.indexOf(window.settings_panel))
 
@@ -216,7 +223,7 @@ class DesktopTests(unittest.TestCase):
             for index in range(window.import_list.count())
         ]
         self.assertEqual(outcomes, ["done", "failed"])
-        window.tabs.setCurrentIndex(2)
+        window.tabs.setCurrentWidget(window.map_panel)
         self.assertIn("FOCUS_YANDEX_MAPS_KEY", window.map_panel.status.text())
         window.map_panel.select_incident("incident-2")
         await_call(lambda done: QTimer.singleShot(300, lambda: done(None, None)))
@@ -317,45 +324,83 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(same_observation(row, {**signal, "findings": [{"bbox_xyxy": [200, 200, 250, 250]}]}))
         self.assertFalse(same_observation({**row, "status": "closed"}, signal))
 
-    def test_hotspots_count_cards_once_and_filter_period_and_category(self):
-        now = datetime(2026, 2, 20, tzinfo=CITY_TIME)
-        data = [
-            {"id": "a", "site_id": "site", "camera_id": "cam", "class_id": "flooding", "status": "closed",
-             "first_seen_at": "2026-02-02T13:00:00+02:00", "observation_count": 20},
-            {"id": "b", "site_id": "site", "camera_id": "cam", "class_id": "fire_smoke", "status": "confirmed",
-             "first_seen_at": "2026-01-03T13:00:00+02:00"},
-            {"id": "c", "site_id": "site", "camera_id": "cam", "class_id": "flooding", "status": "assigned",
-             "first_seen_at": "2025-12-21T13:00:00+02:00"},
-        ]
-        data.extend([dict(data[0]), {**data[0], "id": "noise", "status": "rejected"}])
-        self.assertEqual(hotspot_rows(data, "month", now=now), [])
-        self.assertEqual(hotspot_rows(data, "month", now=now, repeat_only=False)[0]["count"], 1)
-        self.assertEqual(hotspot_rows(data, "season", now=now)[0]["count"], 3)
-        self.assertEqual(hotspot_rows(data, "year", now=now)[0]["count"], 2)
-        self.assertEqual(hotspot_rows(data, "year", now=now)[0]["urgent"], 1)
-        self.assertEqual(hotspot_rows(data, "season", now=now, category_id="water")[0]["count"], 2)
-        self.assertEqual(hotspot_rows(data, "year", now=now, camera_id="elsewhere"), [])
-        december = datetime(2025, 12, 4, tzinfo=CITY_TIME)
-        previous = hotspot_rows(data, "month", now=now, anchor=december, repeat_only=False)
-        self.assertEqual(previous[0]["count"], 1)
-        self.assertEqual(previous[0]["latest"].month, 12)
-
-    def test_execution_report_replaces_the_crossing_view(self):
+    def test_problem_places_include_single_locations_and_export_selected_period(self):
         window = FocusWindow(self.demo, "", demo=True)
         self.addCleanup(window.close)
-        report = window.execution_report
-        current = datetime.now(CITY_TIME).isoformat()
-        example = {
-            "id": "abc12389", "camera_id": "cam",
-            "class_id": "fallen_tree", "status": "assigned", "first_seen": current,
-        }
-        report.set_records([example], {"cam": {"area": "Учебный участок"}})
-        self.assertEqual(report.table.rowCount(), 1)
-        self.assertEqual(report.table.item(0, 2).text(), "Учебный участок")
-        self.assertIn("В работе 1", report.summary.text())
-        self.assertFalse(any("Переходы" in window.tabs.tabText(i) for i in range(window.tabs.count())))
-        window.open_in_progress()
-        self.assertEqual(window.filter_status.currentData(), "working")
+        report = window.report
+        event = {"id": "a", "site_id": "riverside", "site_name": "Набережная", "class_id": "flooding",
+                 "scenario_id": "water_01", "status": "closed", "registered_at": "2026-02-20T22:30:00Z"}
+        rows = [
+            event, dict(event),
+            {**event, "id": "b", "status": "pending", "scenario_id": "water_06"},
+            {**event, "id": "c", "site_id": "bridge", "site_name": "Мост", "registered_at": "2025-12-21T21:00:00Z"},
+            {**event, "id": "d", "status": "rejected"},
+        ]
+        self.assertEqual([place["count"] for place in problem_places(rows, {}, None)], [2, 1])
+        report.set_records(rows, {})
+        self.assertEqual(report.list.count(), 2)
+        report.list.setCurrentRow(1)
+        self.assertEqual(report.description.text(), "Мост")
+        report.period.set_period("custom", (QDate(2026, 2, 21), QDate(2026, 2, 21)))
+        self.assertEqual(report.list.count(), 1)
+        self.assertEqual(report.description.text(), "Набережная")
+        self.assertIn("Затоплена одна полоса — 1", report.detail.text())
+        self.assertIn("Вода перекрыла тротуар — 1", report.detail.text())
+        output = Path(self.directory.name) / "Проблемные места.csv"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(output), "")):
+            report.download.click()
+        contents = output.read_text(encoding="utf-8-sig")
+        self.assertIn("Набережная", contents)
+        self.assertNotIn("Мост", contents)
+
+    def test_queue_period_selects_completed_and_late_cases(self):
+        window = FocusWindow(self.demo, "", demo=True)
+        self.addCleanup(window.close)
+        wait_until(lambda: bool(window.incidents))
+        now = datetime.now(CITY_TIME)
+        boundary = window.queue_period.bounds()[0]
+        older_day = boundary.addDays(-1).toString("yyyy-MM-dd")
+        activity = {"class_id": "flooding", "status": "closed", "scenario_id": "water_01"}
+        old = {**activity, "id": "old", "registered_at": older_day + "T09:15:00+02:00"}
+        recent = {**activity, "id": "recent", "registered_at": now.isoformat()}
+        late = {**recent, "id": "late", "closed_at": now.isoformat(),
+                "dispatch": {"phase": "completed", "deliveries": [{"deadline": older_day + "T09:20:00+02:00"}]}}
+        window.set_incidents([old, recent, late], None)
+        self.assertEqual(window.queue_period.code, "month")
+        self.assertEqual(window.queue.count(), 2)
+        window.filter_status.setCurrentIndex(window.filter_status.findData("completed"))
+        self.assertEqual(window.queue.count(), 2)
+        window.queue_period.set_period("all")
+        self.assertEqual(window.queue.count(), 3)
+        custom = QDate.fromString(older_day, "yyyy-MM-dd")
+        window.queue_period.set_period("custom", (custom, custom))
+        self.assertEqual(window.queue.count(), 1)
+        self.assertEqual(window.queue.item(0).data(ROLE), "old")
+
+    def test_custom_period_uses_inclusive_dates_and_rejects_reversed_range(self):
+        period = PeriodButton("month")
+        today = QDate(2024, 2, 29)
+        self.assertEqual(period.bounds(today), (QDate(2024, 1, 29), today))
+        period.set_period("year")
+        self.assertEqual(period.bounds(today), (QDate(2023, 2, 28), today))
+        day = QDate(2026, 12, 5)
+        controls = {}
+
+        def choose_dates():
+            dialog = APP.activeModalWidget()
+            first, last = dialog.findChildren(QDateEdit)
+            apply = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+            controls["calendars"] = first.calendarPopup() and last.calendarPopup()
+            first.setDate(day)
+            last.setDate(day.addDays(-1))
+            controls["invalid_disabled"] = not apply.isEnabled()
+            last.setDate(day)
+            apply.click()
+
+        QTimer.singleShot(0, choose_dates)
+        period.choose("custom")
+        self.assertEqual(controls, {"calendars": True, "invalid_disabled": True})
+        self.assertEqual(period.bounds(), (day, day))
 
     def test_pending_indicator_gallery_and_confirmation(self):
         window = FocusWindow(self.demo, "", demo=True)

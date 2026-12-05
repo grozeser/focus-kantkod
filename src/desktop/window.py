@@ -22,7 +22,7 @@ from .domain import (
     QUEUE_STATUSES, TRANSITIONS, category, city_time, incident_clock, incident_registration, priority, queue_status,
 )
 from .mailbox import Mailbox
-from .report import ExecutionReport, HotspotReport, fill_options
+from .report import HotspotReport, PeriodButton, fill_options, in_period
 from .monitoring import Monitoring
 from .settings import SettingsPanel
 from .theme import BRAND, DARK, LIGHT, STYLE, WORDMARK, FocusBackdrop, icon, load_font
@@ -190,6 +190,7 @@ class FocusWindow(QMainWindow):
         self.evidence_revision = 0
         self.selected_evidence_id = None
         self.queue_states = {}
+        self.rendered_bounds = None
         self.loading_incidents = False
         self.reload_incidents = False
         self.pending_imports = []
@@ -256,22 +257,33 @@ class FocusWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.tabBar().hide()
         self.tabs.addTab(self.build_queue(), "Инциденты")
-        self.tabs.addTab(self.build_import(), "Кадры")
+        self.import_panel = self.build_import()
+        self.tabs.addTab(self.import_panel, "Кадры")
         self.mailbox = Mailbox(self.api, FramePreview(), self.decode_image, self.select_on_map, self.test_inbox,
                                demo=self.mail_demo)
         self.tabs.addTab(self.mailbox, "Почта")
         self.map_panel = YandexMap(maps_key, self)
         self.tabs.addTab(self.map_panel, "Карта")
-        self.report = HotspotReport()
+        self.report = HotspotReport(lambda: self.tabs.setCurrentWidget(self.map_panel))
         self.tabs.addTab(self.report, "Проблемные места")
-        self.execution_report = ExecutionReport(self.select_on_map)
-        self.tabs.addTab(self.execution_report, "Исполнение")
+        places_button = QPushButton("Проблемные места")
+        places_button.setIcon(icon("map-pin", DARK))
+        places_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.report))
+        self.map_panel.layout().insertWidget(1, places_button, 0, Qt.AlignmentFlag.AlignLeft)
         if not self.demo:
             self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
         self.settings_panel = SettingsPanel(profile)
         self.tabs.addTab(self.settings_panel, "Настройки")
-        for panel in (self.mailbox, self.map_panel, self.report, self.execution_report, self.settings_panel):
+        tools = self.settings_panel.widget(0).layout()
+        tool_pages = [("Импорт кадров", self.import_panel)]
+        if not self.demo:
+            tool_pages.append(("Камеры и проверка", self.monitor))
+        for label, panel in tool_pages:
+            button = QPushButton(label)
+            button.clicked.connect(lambda _checked=False, widget=panel: self.tabs.setCurrentWidget(widget))
+            tools.addRow(button)
+        for panel in (self.mailbox, self.map_panel, self.report, self.settings_panel):
             panel.setObjectName("workspace")
         if not self.demo:
             self.monitor.setObjectName("workspace")
@@ -301,21 +313,15 @@ class FocusWindow(QMainWindow):
         layout.setSpacing(5)
         sections = {
             "Инциденты": ("Инциденты", "list-checks"),
-            "Кадры": ("Кадры", "images"),
             "Почта": ("Почта", "mail"),
             "Карта": ("Карта", "map"),
-            "Проблемные места": ("Проблемные\nместа", "map-pin"),
-            "Исполнение": ("Исполнение", "list-checks"),
-            "Камеры и проверка": ("Камеры\nи проверка", "video"),
             "Настройки": ("Настройки", "settings"),
         }
         self.navigation = QButtonGroup(rail)
-        primary = ("Инциденты", "Почта", "Камеры и проверка")
-        for index in sorted(range(self.tabs.count()), key=lambda i: (
-            self.tabs.tabText(i) not in primary,
-            primary.index(self.tabs.tabText(i)) if self.tabs.tabText(i) in primary else i,
-        )):
+        for index in range(self.tabs.count()):
             name = self.tabs.tabText(index)
+            if name not in sections:
+                continue
             caption, glyph = sections[name]
             button = QToolButton(objectName="navigation")
             button.setText(caption)
@@ -345,6 +351,11 @@ class FocusWindow(QMainWindow):
         return scroll
 
     def sync_navigation(self, index):
+        panel = self.tabs.widget(index)
+        if panel is self.report:
+            index = self.tabs.indexOf(self.map_panel)
+        elif panel is self.import_panel or panel is getattr(self, "monitor", None):
+            index = self.tabs.indexOf(self.settings_panel)
         if button := self.navigation.button(index):
             button.setChecked(True)
 
@@ -403,7 +414,12 @@ class FocusWindow(QMainWindow):
         reload_button = QPushButton("Обновить", objectName="primary")
         reload_button.setIcon(icon("refresh-cw", DARK))
         reload_button.clicked.connect(self.refresh_data)
-        left_layout.addWidget(reload_button)
+        self.queue_period = PeriodButton("month", icon_only=True)
+        self.queue_period.changed.connect(self.render_incidents)
+        queue_actions = QHBoxLayout()
+        queue_actions.addWidget(reload_button, 1)
+        queue_actions.addWidget(self.queue_period)
+        left_layout.addLayout(queue_actions)
         if self.demo:
             scenario = QPushButton("Демосценарий")
             scenario.clicked.connect(self.play_scenario)
@@ -593,10 +609,8 @@ class FocusWindow(QMainWindow):
         incidents = {str(item["id"]): item for item in result if isinstance(item, dict) and item.get("id")}
         if self.incidents == incidents:
             states = self.incident_states()
-            if self.queue_states != states:
+            if self.queue_states != states or self.rendered_bounds != self.queue_period.bounds():
                 self.render_incidents()
-            if self.tabs.currentWidget() is self.execution_report:
-                self.execution_report.set_records(list(incidents.values()), self.cameras)
             return
         self.incidents = incidents
         self.render_incidents()
@@ -604,21 +618,14 @@ class FocusWindow(QMainWindow):
         self.update_report()
 
     def update_report(self):
-        records = list(self.incidents.values())
-        cameras = {key: self.camera_name(key) for key in self.cameras}
-        self.report.set_records(records, cameras)
-        self.execution_report.set_records(records, self.cameras)
-
-    def open_in_progress(self):
-        self.filter_group.setCurrentIndex(0)
-        self.filter_class.setCurrentIndex(0)
-        self.filter_status.setCurrentIndex(self.filter_status.findData("working"))
+        self.report.set_records(list(self.incidents.values()), self.cameras)
 
     def show_pending(self):
         self.tabs.setCurrentIndex(0)
         self.filter_group.setCurrentIndex(0)
         self.filter_class.setCurrentIndex(0)
         self.filter_status.setCurrentIndex(self.filter_status.findData("pending"))
+        self.queue_period.set_period("all")
 
     def incident_states(self):
         now = datetime.now(CITY_TIME)
@@ -663,13 +670,17 @@ class FocusWindow(QMainWindow):
         selected_type = self.filter_class.currentData()
         selected_group = self.filter_group.currentData()
         selected_status = self.filter_status.currentData()
+        self.rendered_bounds = self.queue_period.bounds()
         order = sorted(self.incidents.items(), key=lambda row: str(row[1].get("last_seen_at", "")), reverse=True)
         self.queue.blockSignals(True)
         self.queue.clear()
         preferred = None
         for key, incident in order:
             state = self.queue_states.get(key)
-            if state is None or (selected_status and selected_status != state):
+            completed_late = selected_status == "completed" and state == "completed_late"
+            if state is None or (selected_status and selected_status != state and not completed_late):
+                continue
+            if not in_period(incident, self.rendered_bounds):
                 continue
             if selected_group and category(incident) != selected_group:
                 continue
@@ -1031,7 +1042,7 @@ class FocusWindow(QMainWindow):
                 added += 1
         self.notice.setText(f"Добавлено кадров: {added}." if added else "Новых файлов JPG или PNG нет.")
         if self.import_list.count():
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentWidget(self.import_panel)
             self.analyze_button.setEnabled(True)
             if self.import_list.currentRow() < 0:
                 self.import_list.setCurrentRow(0)
@@ -1204,6 +1215,8 @@ class FocusWindow(QMainWindow):
             widget.setCurrentIndex(0)
             widget.blockSignals(False)
         self.current_id = incident_id
+        if incident_id in self.incidents and not in_period(self.incidents[incident_id], self.queue_period.bounds()):
+            self.queue_period.set_period("all")
         self.filter_incident_types()
 
     def closeEvent(self, event):
