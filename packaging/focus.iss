@@ -21,6 +21,16 @@ AppId={{629802A7-A546-4E97-A257-8FF75665C481}
 AppName=Focus Workstation Preview
 DefaultDirName={localappdata}\Programs\Focus Workstation Preview
 UninstallDisplayName=Focus Workstation Preview
+#elif defined(MentorDemoBuild)
+AppId={{BA944CD7-C601-49C7-BC17-D06FCA6E85EC}
+AppName=Focus 6.0.2 Local Demo
+DefaultDirName={localappdata}\Programs\Focus 6.0.2 Local Demo
+UninstallDisplayName=Focus 6.0.2 Local Demo
+#elif defined(FocusRelease)
+AppId={{FC0FD100-715B-4A16-A60C-11BB1A1DFDA0}
+AppName=Фокус
+DefaultDirName={localappdata}\Programs\Focus 1.0
+UninstallDisplayName=Фокус 1.0
 #else
 AppId={{5914A91A-CCB6-430C-8C3B-EE18C7B26AAE}
 AppName=Focus
@@ -65,6 +75,16 @@ Name: "{autoprograms}\Focus API Preview"; Filename: "{app}\Focus.exe"; Parameter
 Name: "{autoprograms}\Focus Vision Preview"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
 #elif defined(WorkstationPreviewBuild)
 Name: "{autoprograms}\Focus Workstation Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
+#elif defined(MentorDemoBuild)
+Name: "{autoprograms}\Focus 6.0.2 · Qwen"; Filename: "{app}\Focus.exe"; Parameters: "--real --data-dir ""{localappdata}\Focus\Mentors602\Qwen"""; WorkingDir: "{app}"; Check: RegisterInstall
+#ifdef BundledLora
+Name: "{autoprograms}\Focus 6.0.2 · LoRA"; Filename: "{app}\Focus.exe"; Parameters: "--lora --data-dir ""{localappdata}\Focus\Mentors602\LoRA"""; WorkingDir: "{app}"; Check: RegisterInstall
+#endif
+#elif defined(FocusRelease)
+Name: "{autoprograms}\Фокус 1.0"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
+#ifdef BundledLora
+Name: "{autoprograms}\Фокус 1.0 · LoRA"; Filename: "{app}\Focus.exe"; Parameters: "--lora"; WorkingDir: "{app}"; Check: RegisterInstall
+#endif
 #else
 Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
 Name: "{autoprograms}\Focus Демо"; Filename: "{app}\Focus.exe"; Parameters: "--real --data-dir ""{localappdata}\Focus\QwenDemo"""; WorkingDir: "{app}"; Check: RegisterInstall

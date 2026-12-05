@@ -204,6 +204,7 @@ class Store:
         self.database = root / "focus.sqlite3"
         self.dispatch_route = None
         self.require_confirmation = False
+        self.auto_known_routes = False
 
     @contextmanager
     def connect(self, *, write=False, timeout=5):
@@ -606,11 +607,14 @@ class Store:
 
     def _new_incident(self, db, finding_id, camera_id, class_id, *, related=None):
         incident_id = str(uuid4())
-        camera = db.execute("SELECT location, zone_places FROM camera WHERE id=?", (camera_id,)).fetchone()
+        camera = db.execute("SELECT location, zone_places, address FROM camera WHERE id=?", (camera_id,)).fetchone()
         location = None
+        address = None
+        finding = db.execute("SELECT zone_id, state FROM finding WHERE id=?", (finding_id,)).fetchone()
         if camera:
-            zone_id = db.execute("SELECT zone_id FROM finding WHERE id=?", (finding_id,)).fetchone()["zone_id"]
-            zone_location = json.loads(camera["zone_places"]).get(zone_id, {}).get("location")
+            zone = json.loads(camera["zone_places"]).get(finding["zone_id"], {})
+            zone_location = zone.get("location")
+            address = zone.get("address") or camera["address"]
             location = json.dumps(zone_location) if zone_location else camera["location"]
         db.execute("INSERT INTO incident VALUES (?, ?, ?, 'review', ?, ?, NULL, NULL)",
                    (incident_id, camera_id, class_id, location, "camera" if location else None))
@@ -620,9 +624,16 @@ class Store:
         else:
             db.execute("INSERT INTO incident_finding VALUES (?, ?)", (incident_id, finding_id))
         self._event(db, incident_id, "split_in" if related else "created", "", None, related)
-        if self.dispatch_route and not related and not self.require_confirmation:
+        auto_known = (self.auto_known_routes and finding["state"] == "detected" and address
+                      and self.dispatch_route and self.dispatch_route(camera_id, class_id))
+        if self.dispatch_route and not related and (not self.require_confirmation or auto_known):
+            previous = self._summary(db, incident_id) if auto_known else None
             self._select_evidence(db, incident_id)
+            if auto_known:
+                db.execute("UPDATE incident SET status='confirmed' WHERE id=?", (incident_id,))
             self._queue_dispatch(db, incident_id, camera_id, class_id)
+            if auto_known:
+                self._event(db, incident_id, "auto_dispatch", "Распознано и направлено по известному адресу", previous)
         return incident_id
 
     def _queue_dispatch(self, db, incident_id, camera_id, class_id):
@@ -1021,11 +1032,24 @@ class Store:
                FROM incident_attachment a JOIN frame f ON f.id=a.frame_id
                WHERE a.incident_id=? ORDER BY a.id DESC""", (incident_id,),
         ).fetchall()
+        controls = db.execute(
+            """SELECT controls.kind, f.id AS frame_id, f.camera_id,
+                      coalesce(f.captured_at, f.received_at, f.imported_at) AS captured_at
+               FROM (
+                   SELECT 'flood' AS kind, frame_id FROM flood_report WHERE incident_id=?
+                   UNION
+                   SELECT p.kind, p.frame_id FROM dispatch_photo p JOIN dispatch_mail m ON m.id=p.mail_id
+                   WHERE m.incident_id=?
+               ) controls JOIN frame f ON f.id=controls.frame_id""", (incident_id, incident_id),
+        )
+        after = next((row for row in attachments if row["kind"] == "after"), None)
         return {**summary, "findings": findings,
                 "history": [{**dict(row), "previous": json.loads(row["previous"] or "null"),
                              "current": json.loads(row["current"])} for row in events],
                 "evidence_url": f"/api/v1/incidents/{incident_id}/evidence" if evidence else None,
-                "after_frame_id": next((row["frame_id"] for row in attachments if row["kind"] == "after"), None),
+                "after_frame_id": after["frame_id"] if after else None,
+                "after_captured_at": after["captured_at"] if after else None,
+                "control_frames": [dict(row) for row in controls],
                 "related_frames": [dict(row) for row in attachments if row["kind"] == "related"],
                 "split_incident_id": split_incident_id}
 

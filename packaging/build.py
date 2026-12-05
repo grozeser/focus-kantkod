@@ -55,7 +55,14 @@ def build(args):
         forwarder.unlink()
     payload = bundle / "payload"
     if args.payload:
-        copytree(args.payload, payload)
+        copytree(args.payload, payload, ignore=lambda directory, _: (
+            {"demo", "mock-preview"} if (args.mentor_demo or args.focus_release) and Path(directory) == args.payload else set()
+        ))
+    if args.mentor_demo:
+        (payload / "mentor-local").touch()
+    if args.focus_release:
+        copytree(ROOT / "assets" / "showcase", payload / "showcase")
+        (payload / "focus-release").touch()
     if args.probe or args.workstation_preview:
         make_demo(payload / "demo")
     if args.workstation_preview:
@@ -77,6 +84,10 @@ def build(args):
         defines.append("/DVisionPreviewBuild")
     elif args.workstation_preview:
         defines.append("/DWorkstationPreviewBuild")
+    if args.mentor_demo:
+        defines.append("/DMentorDemoBuild")
+    if args.focus_release:
+        defines.append("/DFocusRelease")
     if not args.probe and not args.vision_preview:
         defines.append(f"/DBrandIcon={brand_icon}")
     subprocess.run([str(iscc), *defines, str(ROOT / "packaging" / "focus.iss")], cwd=ROOT, check=True)
@@ -94,6 +105,8 @@ if __name__ == "__main__":
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--work", type=Path, default=ROOT / "build")
     parser.add_argument("--payload", type=Path)
+    parser.add_argument("--mentor-demo", action="store_true")
+    parser.add_argument("--focus-release", action="store_true")
     parser.add_argument("--external-ffmpeg", action="store_true",
                         help="Package real inference and the operator UI with an externally supplied RTSP decoder")
     mode = parser.add_mutually_exclusive_group()

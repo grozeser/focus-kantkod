@@ -25,6 +25,7 @@ from src.vision.adapter import AnalysisError as VisionAnalysisError
 from src.vision.agents import DEFAULT_AGENTS
 from src.vision.catalog import ACTIVE_FAMILIES
 
+from .analysis_settings import attach_analysis_settings
 from .camera_registry import merge_registry, read_camera_registry
 from .capture import CameraMonitor, RtspDecoder, valid_rtsp
 from .check_plan import AnalysisPlanner
@@ -36,6 +37,7 @@ from .models import (
     MailReply, MailRoute, Reason, ReviewItem, ReviewPatch, Status, VisionResult,
 )
 from .runtime import AnalysisError, Runtime, profile_lock, read_json
+from .showcase import Showcase
 from .store import Store, StoreError, frame_view
 from .weather import exif_capture_time
 
@@ -176,11 +178,12 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
 
 def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysis_timeout=90,
                ffmpeg: Path | None = None, direct_mail=False, detailed_vision=False, seed_demo=False,
-               require_confirmation=False, use_lora=False):
+               require_confirmation=False, use_lora=False, auto_known_routes=False):
     if not token:
         raise ValueError("Session token is required")
     store = Store(data_dir)
     store.require_confirmation = require_confirmation
+    store.auto_known_routes = auto_known_routes
     runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout,
                       detailed_vision=detailed_vision, use_lora=use_lora)
     decoder = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
@@ -191,6 +194,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
             ffmpeg = Path(system_decoder)
     monitor = CameraMonitor(store, RtspDecoder(ffmpeg or bundled_decoder), image_dimensions)
     planner = AnalysisPlanner(mock=mock)
+    showcase = Showcase.load(payload / "showcase")
     configured = {}
     camera_sources = {}
     registry = {}
@@ -209,7 +213,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
         nonlocal dispatch
         with profile_lock(data_dir):
             if direct_mail:
-                dispatch = Dispatch(store, payload, mock)
+                dispatch = Dispatch(store, payload, mock, showcase=showcase)
                 store.dispatch_route = dispatch.route
             cameras_path = data_dir / "cameras.json"
             if not cameras_path.is_file() and mock:
@@ -228,8 +232,11 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
             camera_sources.clear()
             camera_sources.update((camera.id, camera) for camera in original_cameras)
             cameras = merge_registry(original_cameras, registry)
+            camera_ids = {camera.id for camera in cameras}
+            cameras.extend(camera for camera in showcase.cameras if camera.id not in camera_ids)
             monitor.load_sources(cameras)
             store.initialize(cameras)
+            showcase.seed(store)
             if mock and seed_demo and not (data_dir / ".defense-demo").exists():
                 for filename, camera_id in (("14-fallen-tree.png", "demo-1"), ("27-tree-and-wire.png", "demo-tree-wire"),
                                              ("15-road-ice.png", "demo-1"), ("02-flooding.png", "demo-1")):
@@ -307,6 +314,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
 
     router = APIRouter(prefix="/api/v1", dependencies=[Depends(bearer)],
                        responses={401: {"model": ApiError}})
+    attach_analysis_settings(router, planner, data_dir)
 
     @router.get("/health", response_model=Health)
     def health():

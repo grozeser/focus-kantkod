@@ -16,6 +16,7 @@ from src.desktop.domain import CLASSES, priority, recommended_service
 
 from .check_policy import FLOOD_REPORT_SECONDS
 from .models import EMERGENCY_CLASSES, StreetAddress, utc_now
+from .showcase import SENDER as SHOWCASE_SENDER, Showcase, is_showcase_camera
 from .store import StoreError
 
 
@@ -44,8 +45,9 @@ def address(value):
 
 
 class Dispatch:
-    def __init__(self, store, payload, mock):
+    def __init__(self, store, payload, mock, *, showcase=None):
         self.store, self.payload, self.mock = store, payload, mock
+        self.showcase = showcase or Showcase.load(payload / "showcase")
         self.recheck_seconds = max(30, int(os.environ.get("FOCUS_RECHECK_SECONDS", "1800")))
         self.photo_requests = {}
         self.inbox = store.root / "test-inbox"
@@ -84,6 +86,8 @@ class Dispatch:
                 for entry in self.routes.get(key, [])]
 
     def route(self, camera_id, kind):
+        if is_showcase_camera(camera_id):
+            return self.showcase.route(camera_id, kind)
         if self.mock:
             if camera_id == "demo-unmapped" and kind not in EMERGENCY_CLASSES:
                 return []
@@ -100,6 +104,8 @@ class Dispatch:
 
     def options(self, incident):
         kind, camera = incident["class_id"], incident["camera_id"]
+        if is_showcase_camera(camera):
+            return self.showcase.route_options(camera, kind)
         if self.mock:
             options = self.route("demo-1", kind)
             if kind not in EMERGENCY_CLASSES:
@@ -160,11 +166,16 @@ class Dispatch:
             "deadline_frame_id": row["deadline_frame_id"], "finished_frame_id": row["finished_frame_id"],
             "flood_frame_id": row["flood_frame_id"],
             "bbox": json.loads(row["bbox"]), "evidence": row["evidence"], "reminder_at": row["reminder_at"],
-            "location": json.loads(row["location"]) if row["location"] else None, "note": row["note"],
+            "location": json.loads(row["location"]) if row["location"] else None,
+            "note": row["note"] or ("Учебная заявка · локальная доставка"
+                                    if is_showcase_camera(row["camera_id"]) else None),
         }
 
     def report(self, row, *, attach=True):
         kind = CLASSES[row["class_id"]]
+        training = is_showcase_camera(row["camera_id"])
+        sender = SHOWCASE_SENDER if training else self.sender
+        prefix = "[УЧЕБНЫЙ] " if training else "[ДЕМО] " if self.mock else ""
         code = row["incident_id"][:8].upper()
         observed = datetime.fromisoformat(row["observed_at"]).astimezone(CITY_TIME)
         place = row["resolved_address"] or row["camera_name"] or row["camera_id"] or "Адрес не указан"
@@ -177,11 +188,11 @@ class Dispatch:
             rule = row["rule"] or ("демонстрационный срок" if self.mock else "настройка маршрута")
             deadline += f' ({rule})'
         mail = EmailMessage(policy=policy.SMTP)
-        mail["Subject"] = f'{"[ДЕМО] " if self.mock else ""}ФОКУС №{code} — {kind} — {row["service"]}'
+        mail["Subject"] = f'{prefix}ФОКУС №{code} — {kind} — {row["service"]}'
         mail["To"] = row["recipient"]
-        mail["From"] = self.sender
+        mail["From"] = sender
         mail["Date"] = datetime.now(CITY_TIME)
-        mail["Message-ID"] = f'<focus-{row["id"]}@{self.sender.rsplit("@", 1)[1]}>'
+        mail["Message-ID"] = f'<focus-{row["id"]}@{sender.rsplit("@", 1)[1]}>'
         mail.set_content("\n".join((
             f"Заявка №{code} ({row['incident_id']})", f"Проблема: {kind}", f"Служба: {row['service']}",
             f"Задача: {row['task']}", f"Обнаружено: {observed:%d.%m.%Y %H:%M:%S} (Калининград)",
@@ -214,8 +225,18 @@ class Dispatch:
                 continue
         return mail
 
+    @staticmethod
+    def save_local_mail(inbox, row, mail, reminder):
+        inbox.mkdir(parents=True, exist_ok=True)
+        target = inbox / f'{row["id"]}{"-reminder" if reminder else ""}.eml'
+        if not target.is_file():
+            staged = target.with_suffix(".tmp")
+            staged.write_bytes(mail.as_bytes())
+            staged.replace(target)
+
     def send(self, row, *, reminder=False):
-        if self.require_address and not row["resolved_address"]:
+        training = is_showcase_camera(row["camera_id"])
+        if self.require_address and not training and not row["resolved_address"]:
             raise ValueError("A verified service, zone or camera address is required for SMTP delivery")
         mail = self.report(row)
         if reminder:
@@ -223,14 +244,13 @@ class Dispatch:
             mail.replace_header("Subject", f"Напоминание · {mail['Subject']}")
             mail.replace_header("Message-ID", f"<reminder-{original_id[1:]}")
             mail["In-Reply-To"] = original_id
+        if training:
+            self.save_local_mail(self.store.root / "showcase-inbox", row, mail, reminder)
+            return
         if not self.host:
             if not self.mock:
                 raise OSError("SMTP is not configured")
-            target = self.inbox / f'{row["id"]}{"-reminder" if reminder else ""}.eml'
-            if not target.is_file():
-                staged = target.with_suffix(".tmp")
-                staged.write_bytes(mail.as_bytes())
-                staged.replace(target)
+            self.save_local_mail(self.inbox, row, mail, reminder)
             return
         context = ssl.create_default_context()
         args = (self.host, self.port)

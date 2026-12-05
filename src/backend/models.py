@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, StringConstraints, model_validator
 
 API_VERSION = "0.2.0"
-APP_VERSION = "6.0.1"
+APP_VERSION = "1.0.0"
 SCHEMA_VERSION = 4
 EMERGENCY_CLASSES = frozenset({"fire_smoke", "hanging_wire", "possible_serious_injury"})
 Interval = Annotated[int, Field(ge=1, le=3600)]
@@ -373,6 +373,10 @@ class RelatedFrame(BaseModel):
     captured_at: AwareDatetime
 
 
+class ControlFrame(RelatedFrame):
+    kind: Literal["flood", "deadline", "finished"]
+
+
 class Incident(IncidentSummary):
     findings: list[Observation]
     history: list[IncidentEvent]
@@ -380,6 +384,8 @@ class Incident(IncidentSummary):
     evidence_url: str | None
     split_incident_id: UUID | None = None
     after_frame_id: UUID | None = None
+    after_captured_at: AwareDatetime | None = None
+    control_frames: list[ControlFrame] = Field(default_factory=list)
     related_frames: list[RelatedFrame] = Field(default_factory=list)
 
 

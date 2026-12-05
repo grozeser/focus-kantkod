@@ -1,7 +1,11 @@
 from datetime import datetime
+from collections import Counter, defaultdict
+from html import escape
 from math import isfinite
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
+from zipfile import BadZipFile, ZipFile
 from urllib.parse import quote
 
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, Signal
@@ -18,6 +22,7 @@ from src.vision.catalog import SCENARIOS, incident_scenario
 
 from .api import russian_caption
 from .domain import (
+    map_url,
     ACTIONS, ACTIVE_CLASSES as CLASSES, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLOSED,
     QUEUE_STATUSES, TRANSITIONS, category, city_time, incident_clock, incident_registration, priority, queue_status,
 )
@@ -29,6 +34,26 @@ from .theme import BRAND, DARK, LIGHT, WORDMARK, FocusBackdrop, icon, load_font,
 
 
 ROLE = Qt.ItemDataRole.UserRole
+
+STATUS_COLORS = {"attention": "#d53949", "working": "#e18627", "completed": "#269576"}
+
+
+def tone(state):
+    if state in {"completed", "completed_late"}:
+        return "completed"
+    return "working" if state in {"working", "routing"} else "attention"
+
+
+def status_icon(state):
+    pixmap = QPixmap(14, 14)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    with QPainter(pixmap) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(STATUS_COLORS[tone(state)]))
+        painter.drawEllipse(3, 3, 8, 8)
+    return QIcon(pixmap)
+
 
 CONNECTING = "Подключение к локальному API…"
 
@@ -107,7 +132,7 @@ class FramePreview(QGraphicsView):
         self.click_to_open = click_to_open
         if click_to_open:
             self.setDragMode(self.DragMode.NoDrag)
-            self.setToolTip("Нажмите на фото, чтобы открыть его крупно")
+            self.setToolTip("Колесо мыши меняет масштаб. Нажмите на фото для полноэкранного просмотра.")
 
     def mouseReleaseEvent(self, event):
         if (self.click_to_open and event.button() == Qt.MouseButton.LeftButton
@@ -192,8 +217,9 @@ class FramePreview(QGraphicsView):
         self.fit_frame()
 
     def wheelEvent(self, event):
-        factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
-        self.zoom(factor)
+        steps = event.angleDelta().y()
+        if steps:
+            self.zoom(1.2 if steps > 0 else 1 / 1.2)
         event.accept()
 
 
@@ -212,6 +238,7 @@ class FocusWindow(QMainWindow):
         self.evidence_revision = 0
         self.selected_evidence_id = None
         self.queue_states = {}
+        self.mail_attention = set()
         self.rendered_bounds = None
         self.loading_incidents = False
         self.reload_incidents = False
@@ -237,6 +264,7 @@ class FocusWindow(QMainWindow):
         self.health_timer.start(18000)
         self.queue_timer = QTimer(self)
         self.queue_timer.timeout.connect(self.refresh_incidents)
+        self.queue_timer.timeout.connect(self.refresh_mail)
         self.queue_timer.timeout.connect(self.refresh_mail)
         if not self.demo:
             self.queue_timer.timeout.connect(self.refresh_monitor)
@@ -265,9 +293,7 @@ class FocusWindow(QMainWindow):
         header = QWidget(objectName="header")
         header_layout = QGridLayout(header)
         header_layout.setContentsMargins(20, 10, 22, 10)
-        header_layout.setColumnMinimumWidth(1, 24)
-        header_layout.setColumnStretch(2, 1)
-        header_layout.setColumnStretch(3, 1)
+        header_layout.setColumnStretch(1, 1)
         header_layout.setVerticalSpacing(2)
         brand = QLabel()
         brand.setAccessibleName("Фокус")
@@ -275,12 +301,9 @@ class FocusWindow(QMainWindow):
                                             Qt.TransformationMode.SmoothTransformation)
         brand.setPixmap(logo)
         header_layout.addWidget(brand, 0, 0, 2, 1, Qt.AlignmentFlag.AlignVCenter)
-        branding = text_label("Рабочее место оператора · Калининград", "branding")
-        header_layout.addWidget(branding, 0, 2)
         self.health = text_label("Подключаемся…", "health")
         self.health.setMaximumWidth(420)
         self.health.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addWidget(self.health, 0, 3)
         self.pending_indicator = QPushButton("!", objectName="pendingIndicator")
         self.pending_indicator.setAccessibleName("Показать заявки, ожидающие подтверждения")
         self.pending_indicator.clicked.connect(self.show_pending)
@@ -292,23 +315,30 @@ class FocusWindow(QMainWindow):
         self.pending_pulse.timeout.connect(self.pulse_pending_indicator)
         self.pending_indicator.hide()
         self.pending_caption.hide()
-        header_layout.addWidget(self.pending_indicator, 0, 4, Qt.AlignmentFlag.AlignCenter)
-        header_layout.addWidget(self.pending_caption, 1, 4, Qt.AlignmentFlag.AlignHCenter)
+        self.mail_button = QPushButton("Почта", objectName="headerMail")
+        self.mail_button.setIcon(icon("mail"))
+        self.mail_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.mailbox))
+        header_layout.addWidget(self.mail_button, 0, 2, 2, 1)
         layout.addWidget(header)
         self.tabs = QTabWidget()
         self.tabs.tabBar().hide()
-        self.tabs.addTab(self.build_queue(), "Инциденты")
+        self.queue_panel = self.build_queue()
+        self.tabs.addTab(self.queue_panel, "Инциденты")
+        self.dashboard = self.build_dashboard()
+        self.tabs.insertTab(0, self.dashboard, "Сводка")
+        self.tabs.setCurrentWidget(self.dashboard)
         self.import_panel = self.build_import()
         self.tabs.addTab(self.import_panel, "Кадры")
         self.mailbox = Mailbox(self.api, FramePreview(click_to_open=True), self.decode_image, self.select_incident,
                                demo=self.mail_demo)
+        self.mailbox.issues_changed.connect(self.show_mail_attention)
         self.tabs.addTab(self.mailbox, "Почта")
         self.report = HotspotReport()
         self.tabs.addTab(self.report, "Проблемные места")
         if not self.demo:
             self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_data)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
-        self.settings_panel = SettingsPanel(profile)
+        self.settings_panel = SettingsPanel(profile, api=self.api)
         self.tabs.addTab(self.settings_panel, "Настройки")
         tools = self.settings_panel.widget(0).layout()
         tool_pages = [("Импорт кадров", self.import_panel)]
@@ -327,7 +357,8 @@ class FocusWindow(QMainWindow):
         self.tabs.currentChanged.connect(self.open_tab)
         body = QHBoxLayout()
         body.setSpacing(9)
-        body.addWidget(self.build_navigation())
+        self.nav_rail = self.build_navigation()
+        body.addWidget(self.nav_rail)
         body.addWidget(self.tabs, 1)
         layout.addLayout(body, 1)
         self.notice = text_label(
@@ -335,7 +366,10 @@ class FocusWindow(QMainWindow):
             "muted",
         )
         self.notice.setAccessibleName("Состояние операций")
-        layout.addWidget(self.notice)
+        footer = QHBoxLayout()
+        footer.addWidget(self.notice, 1)
+        footer.addWidget(self.health)
+        layout.addLayout(footer)
         self.setCentralWidget(content)
 
     def build_navigation(self):
@@ -344,11 +378,16 @@ class FocusWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 4, 0)
         layout.setSpacing(5)
         sections = {
+            "Сводка": ("Сводка", "list-checks"),
             "Инциденты": ("Инциденты", "list-checks"),
+            "Кадры": ("Кадры", "images"),
             "Почта": ("Почта", "mail"),
             "Проблемные места": ("Проблемные\nместа", "map-pin"),
             "Настройки": ("Настройки", "settings"),
         }
+        self.nav_toggle = QPushButton("‹ Свернуть")
+        self.nav_toggle.clicked.connect(self.toggle_navigation)
+        layout.addWidget(self.nav_toggle)
         self.navigation = QButtonGroup(rail)
         for index in range(self.tabs.count()):
             name = self.tabs.tabText(index)
@@ -358,6 +397,7 @@ class FocusWindow(QMainWindow):
             button = QToolButton(objectName="navigation")
             button.setText(caption)
             button.setAccessibleName(name)
+            button.setToolTip(name)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             button.setIconSize(QSize(22, 22))
             button.setProperty("glyph", glyph)
@@ -382,9 +422,98 @@ class FocusWindow(QMainWindow):
         rail.setAutoFillBackground(False)
         return scroll
 
+    def toggle_navigation(self):
+        collapsed = self.nav_rail.width() > 70
+        self.nav_rail.setFixedWidth(58 if collapsed else 140)
+        self.nav_toggle.setText("›" if collapsed else "‹ Свернуть")
+        self.nav_toggle.setAccessibleName("Развернуть разделы" if collapsed else "Свернуть разделы")
+        for button in self.navigation.buttons():
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if collapsed
+                                      else Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+
+    def build_dashboard(self):
+        panel = QWidget(objectName="workspace")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.addWidget(text_label("Сводка по инцидентам", "detailHeading"))
+        layout.addWidget(text_label("Все даты · данные локального журнала", "muted"))
+        self.dashboard_buttons = {}
+        for keys in (("attention", "working", "completed"), ("water", "ice", "storm")):
+            row = QHBoxLayout()
+            for key in keys:
+                button = QPushButton(objectName="dashboardMetric")
+                button.setMinimumHeight(66)
+                button.clicked.connect(lambda _checked=False, group=key: self.open_dashboard_filter(group))
+                if key in STATUS_COLORS:
+                    button.setIcon(status_icon(key))
+                self.dashboard_buttons[key] = button
+                row.addWidget(button, 1)
+            layout.addLayout(row)
+        attention_header = QHBoxLayout()
+        attention_header.addWidget(text_label("Требуют внимания", "queueHeading"), 1)
+        open_queue = QPushButton("Открыть очередь инцидентов", objectName="primary")
+        open_queue.clicked.connect(lambda: self.open_dashboard_filter(""))
+        if self.demo:
+            attention_header.addWidget(self.pending_indicator)
+            attention_header.addWidget(self.pending_caption)
+        attention_header.addWidget(open_queue)
+        layout.addLayout(attention_header)
+        self.attention_list = QListWidget(objectName="incidentQueue")
+        self.attention_list.setAccessibleName("Инциденты, требующие внимания")
+        def open_attention(item):
+            if incident_id := item.data(ROLE):
+                self.select_incident(incident_id)
+        self.attention_list.itemActivated.connect(open_attention)
+        self.attention_list.itemClicked.connect(open_attention)
+        layout.addWidget(self.attention_list, 1)
+        self.render_dashboard()
+        return panel
+
+    def show_mail_attention(self, issues):
+        self.mail_button.setText(f"Почта · {len(issues)}" if issues else "Почта")
+        if self.mail_attention != issues:
+            self.mail_attention = issues
+            self.render_incidents()
+
+    def queue_tone(self, key, state):
+        if key in self.mail_attention and tone(state) != "completed":
+            return "attention"
+        return tone(state)
+
+    def render_dashboard(self):
+        states = Counter(self.queue_tone(key, state) for key, state in self.queue_states.items() if state)
+        attention = [(key, item) for key, item in self.incidents.items()
+                     if self.queue_states.get(key) and self.queue_tone(key, self.queue_states[key]) == "attention"]
+        groups = Counter(category(item) for key, item in self.incidents.items() if self.queue_states.get(key))
+        labels = {"attention": "Требуют внимания", "working": "В работе", "completed": "Завершено"}
+        for key, button in self.dashboard_buttons.items():
+            button.setText(f"{labels.get(key, CATEGORIES.get(key))}\n{states[key] if key in labels else groups[key]}")
+        self.attention_list.clear()
+        for key, item in sorted(attention, key=lambda row: row[1].get("last_seen_at") or "", reverse=True)[:12]:
+            state = self.queue_states[key]
+            status = "Требуется действие в почте" if key in self.mail_attention else QUEUE_STATUSES[state]
+            row = QListWidgetItem(f"{self.incident_type(item)} · {status}\n{self.incident_address(item)}")
+            row.setIcon(status_icon("attention"))
+            row.setData(ROLE, key)
+            self.attention_list.addItem(row)
+        if not attention:
+            item = QListWidgetItem("Нет инцидентов, требующих внимания.")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.attention_list.addItem(item)
+
+    def open_dashboard_filter(self, key):
+        self.tabs.setCurrentWidget(self.queue_panel)
+        status = key if key in STATUS_COLORS else ""
+        group = key if key in CATEGORIES else ""
+        self.filter_group.setCurrentIndex(self.filter_group.findData(group))
+        self.filter_class.setCurrentIndex(0)
+        self.filter_status.setCurrentIndex(self.filter_status.findData(status))
+        self.queue_period.set_period("all")
+        self.render_incidents()
+
     def sync_navigation(self, index):
         panel = self.tabs.widget(index)
-        if panel is self.import_panel or panel is getattr(self, "monitor", None):
+        if panel is getattr(self, "monitor", None):
             index = self.tabs.indexOf(self.settings_panel)
         if button := self.navigation.button(index):
             button.setChecked(True)
@@ -415,7 +544,7 @@ class FocusWindow(QMainWindow):
         for box, label, values in [
             (self.filter_group, "Все категории", {key: value for key, value in CATEGORIES.items() if key != "other"}),
             (self.filter_class, "Все типы", {key: item.title for key, item in SCENARIOS.items()}),
-            (self.filter_status, "Все статусы", QUEUE_STATUSES),
+            (self.filter_status, "Все статусы", {"attention": "Требуют внимания", **QUEUE_STATUSES}),
         ]:
             box.setObjectName("queueFilter")
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -463,10 +592,24 @@ class FocusWindow(QMainWindow):
         self.confirm_incident = QPushButton("Подтвердить заявку", objectName="primary")
         self.confirm_incident.clicked.connect(lambda: self.change_incident("confirm"))
         self.confirm_incident.hide()
-        right_layout.addWidget(self.detail_title)
+        detail_header = QHBoxLayout()
+        detail_header.addWidget(self.detail_title, 1)
+        queue_toggle = QPushButton("‹ Скрыть очередь")
+        def toggle_queue():
+            visible = left.isHidden()
+            left.setVisible(visible)
+            queue_toggle.setText("‹ Скрыть очередь" if visible else "› Показать очередь")
+        queue_toggle.clicked.connect(toggle_queue)
+        detail_header.addWidget(queue_toggle)
+        right_layout.addLayout(detail_header)
         right_layout.addWidget(self.dispatch_info)
         right_layout.addWidget(self.late_note)
         right_layout.addWidget(self.detail_info)
+        self.address_link = QLabel()
+        self.address_link.setTextFormat(Qt.TextFormat.RichText)
+        self.address_link.setOpenExternalLinks(True)
+        self.address_link.setWordWrap(True)
+        right_layout.addWidget(self.address_link)
         meta_actions = QHBoxLayout()
         meta_actions.addWidget(self.incident_clock_label, 1)
         meta_actions.addWidget(self.confirm_incident)
@@ -535,10 +678,14 @@ class FocusWindow(QMainWindow):
         self.capture_time.setEnabled(False)
         self.capture_time.textEdited.connect(self.save_capture_time)
         left_layout.addWidget(self.capture_time)
-        self.files_button = QPushButton("Добавить JPG / PNG")
-        self.files_button.clicked.connect(self.choose_files)
-        self.folder_button = QPushButton("Добавить папку кадров")
-        self.folder_button.clicked.connect(self.choose_folder)
+        self.files_button = QPushButton("Добавить кадр")
+        self.files_button.clicked.connect(self.choose_frame)
+        self.folder_button = QPushButton("Добавить набор ▾")
+        batch_menu = QMenu(self.folder_button)
+        batch_menu.addAction("Выбрать файлы JPG / PNG", self.choose_files)
+        batch_menu.addAction("Выбрать папку", self.choose_folder)
+        batch_menu.addAction("Выбрать ZIP-архив", self.choose_archive)
+        self.folder_button.setMenu(batch_menu)
         self.fixtures_button = QPushButton("Загрузить тестовые кадры")
         self.fixtures_button.hide()
         self.fixtures_button.clicked.connect(self.add_fixtures)
@@ -553,7 +700,7 @@ class FocusWindow(QMainWindow):
             left_layout.addWidget(button)
         title = text_label("Предпросмотр кадра", "heading")
         right_layout.addWidget(title)
-        self.import_info = text_label("Выберите файлы или перетащите их в окно.", "muted")
+        self.import_info = text_label("Готовые кадры с камер · JPG, PNG, папка или ZIP", "muted")
         right_layout.addWidget(self.import_info)
         self.import_preview = FramePreview()
         right_layout.addWidget(self.import_preview, 1)
@@ -602,6 +749,7 @@ class FocusWindow(QMainWindow):
     def refresh_data(self):
         self.api.request("GET", "/cameras", self.on_cameras)
         self.refresh_incidents()
+        self.refresh_mail()
 
     def on_cameras(self, result, error):
         if error or not isinstance(result, list):
@@ -631,7 +779,7 @@ class FocusWindow(QMainWindow):
         self.api.request("GET", "/incidents", self.set_incidents)
 
     def refresh_mail(self):
-        if self.tabs.currentWidget() is self.mailbox:
+        if self.tabs.currentWidget() in (self.mailbox, self.dashboard):
             self.mailbox.refresh()
 
     def set_incidents(self, result, error):
@@ -658,7 +806,7 @@ class FocusWindow(QMainWindow):
         self.report.set_records(list(self.incidents.values()), self.cameras)
 
     def show_pending(self):
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentWidget(self.queue_panel)
         self.filter_group.setCurrentIndex(0)
         self.filter_class.setCurrentIndex(0)
         self.filter_status.setCurrentIndex(self.filter_status.findData("pending"))
@@ -672,6 +820,7 @@ class FocusWindow(QMainWindow):
         button.update()
 
     def show_pending_indicator(self, pending):
+        pending = pending and self.demo
         self.pending_indicator.setVisible(pending)
         self.pending_caption.setVisible(pending)
         if pending:
@@ -718,6 +867,7 @@ class FocusWindow(QMainWindow):
 
     def render_incidents(self):
         self.queue_states = self.incident_states()
+        self.render_dashboard()
         self.show_pending_indicator("pending" in self.queue_states.values())
         selected_type = self.filter_class.currentData()
         selected_group = self.filter_group.currentData()
@@ -730,7 +880,12 @@ class FocusWindow(QMainWindow):
         for key, incident in order:
             state = self.queue_states.get(key)
             completed_late = selected_status == "completed" and state == "completed_late"
-            if state is None or (selected_status and selected_status != state and not completed_late):
+            status_matches = not selected_status or selected_status == state or completed_late
+            if selected_status == "attention":
+                status_matches = self.queue_tone(key, state) == "attention"
+            if selected_status == "working":
+                status_matches = self.queue_tone(key, state) == "working"
+            if state is None or not status_matches:
                 continue
             if not in_period(incident, self.rendered_bounds):
                 continue
@@ -745,6 +900,7 @@ class FocusWindow(QMainWindow):
                 f"{self.incident_type(incident)}\n{status} · {self.incident_address(incident)}\n"
                 f"{display_time(incident.get('registered_at') or incident.get('first_seen_at'))}"
             )
+            row.setIcon(status_icon(self.queue_tone(key, state)))
             row.setData(ROLE, key)
             self.queue.addItem(row)
             if key == self.current_id:
@@ -765,6 +921,7 @@ class FocusWindow(QMainWindow):
             self.selected_evidence_id = None
         self.current_id = selected
         self.detail_preview.show_image()
+        self.address_link.clear()
         self.evidence.blockSignals(True)
         self.clear_evidence()
         self.evidence.blockSignals(False)
@@ -792,7 +949,9 @@ class FocusWindow(QMainWindow):
             self.detail_info.setText(error or "Сервер вернул неполную карточку.")
             return
         self.current_incident = incident
-        self.detail_title.setText(f"{CATEGORIES[category(incident)]} · {self.incident_type(incident)}")
+        showcase = str(incident.get("camera_id") or "").startswith("showcase-")
+        title = f"{CATEGORIES[category(incident)]} · {self.incident_type(incident)}"
+        self.detail_title.setText(f"{title} · Учебный пример" if showcase else title)
         dispatch = incident.get("dispatch") or {}
         services = dict.fromkeys(mail["service"] for mail in dispatch.get("deliveries", ()) if mail.get("service"))
         service = ", ".join(services) or incident.get("assigned_to") or "Не назначена"
@@ -803,6 +962,14 @@ class FocusWindow(QMainWindow):
             f"Категория: {CATEGORIES[category(incident)]}   ·   Тип: {self.incident_type(incident)}\n"
             f"Ответственная служба: {service}"
         )
+        location = incident.get("location") or self.cameras.get(str(incident.get("camera_id")), {}).get("location")
+        link = map_url(location or incident)
+        if link:
+            self.address_link.setText(f'<a href="{escape(link, quote=True)}">Открыть место на карте</a>')
+        if showcase:
+            description = incident.get("description") or next(
+                (finding.get("evidence") for finding in incident.get("findings", ()) if finding.get("evidence")), "")
+            self.detail_info.setText(self.detail_info.text() + ("\n" + description if description else ""))
         self.update_incident_clocks()
         if incident.get("status") in CLOSED:
             self.detail_timer.stop()
@@ -811,22 +978,37 @@ class FocusWindow(QMainWindow):
         self.frame_info.setText("Фотографии отсутствуют")
         self.evidence.blockSignals(True)
         self.clear_evidence()
-        main = incident.get("frame_id") or incident.get("before_frame_id")
-        after = incident.get("after_frame_id")
-        if main:
-            self.add_photo("Основное фото", {"frame_id": main, "findings": incident.get("findings") or []})
-        seen = {main, after}
-        angles = 0
-        for item in incident.get("related_frames") or []:
-            frame_id = item.get("frame_id") if isinstance(item, dict) else None
-            if frame_id and frame_id not in seen:
-                angles += 1
-                self.add_photo(f"Ракурс {angles}", item)
-                seen.add(frame_id)
-                if angles == 2:
-                    break
-        if after:
-            self.add_photo("После работ", {"frame_id": after})
+        timeline = {}
+        observations = defaultdict(list)
+        for finding in incident.get("findings") or ():
+            frame = finding.get("frame") or {}
+            if frame_id := frame.get("id"):
+                observations[frame_id].append(finding)
+                timeline.setdefault(frame_id, ("Наблюдение", {
+                    "frame_id": frame_id, "captured_at": frame.get("captured_at") or finding.get("observed_at"),
+                    "findings": observations[frame_id],
+                }))
+        if not timeline and (main := incident.get("frame_id") or incident.get("before_frame_id")):
+            timeline[main] = ("Наблюдение", {
+                "frame_id": main, "captured_at": incident.get("first_seen_at"), "findings": incident.get("findings") or [],
+            })
+        if timeline:
+            first = next(iter(timeline))
+            timeline[first] = ("Первое обнаружение", timeline[first][1])
+        for item in incident.get("related_frames") or ():
+            timeline.setdefault(item["frame_id"], ("Другой ракурс", item))
+        for item in incident.get("control_frames") or ():
+            title = {"flood": "Контроль воды", "deadline": "По истечении срока", "finished": "По ответу службы"}
+            timeline.setdefault(item["frame_id"], (title[item["kind"]], item))
+        if after := incident.get("after_frame_id"):
+            timeline[after] = ("После работ", {
+                "frame_id": after, "captured_at": incident.get("after_captured_at") or incident.get("closed_at"),
+            })
+        def capture_order(entry):
+            time = city_time(entry[1].get("captured_at"))
+            return time.timestamp() if time else float("inf")
+        for title, item in sorted(timeline.values(), key=capture_order):
+            self.add_photo(title, item)
         for index in range(self.evidence.count()):
             if self.evidence.tabData(index)["frame_id"] == self.selected_evidence_id:
                 self.evidence.setCurrentIndex(index)
@@ -840,8 +1022,10 @@ class FocusWindow(QMainWindow):
             self.evidence.removeTab(0)
 
     def add_photo(self, title, item):
-        index = self.evidence.addTab(title)
-        self.evidence.setTabData(index, item)
+        time = display_time(item.get("captured_at"))
+        index = self.evidence.addTab(f"{title}\n{time}")
+        self.evidence.setTabToolTip(index, f"{title} · {time}")
+        self.evidence.setTabData(index, {**item, "title": title})
 
     def update_incident_clocks(self):
         if self.current_incident is None:
@@ -902,7 +1086,9 @@ class FocusWindow(QMainWindow):
             return
         self.detail_preview.show_image(pixmap, item.get("findings") or [])
         if item.get("captured_at"):
-            self.frame_info.setText("Наблюдение " + display_time(item["captured_at"]))
+            self.frame_info.setText(
+                f'{self.evidence.currentIndex() + 1} / {self.evidence.count()} · {item["title"]}'
+                f' · {display_time(item["captured_at"])}')
         else:
             def show(caption):
                 if revision == (self.detail_revision, self.evidence_revision):
@@ -1042,6 +1228,50 @@ class FocusWindow(QMainWindow):
 
         self.api.request("PATCH", "/incidents/" + endpoint_id(incident_id), finish, data=data)
 
+    def choose_frame(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Выбрать кадр", "", "Изображения (*.jpg *.jpeg *.png)")
+        if path:
+            self.add_files([path])
+
+    def choose_archive(self):
+        if self.active_path:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Выбрать ZIP с кадрами", "", "Архив (*.zip)")
+        if not path:
+            return
+        temporary = TemporaryDirectory(prefix="focus-frames-")
+        try:
+            files = self.extract_frames(path, Path(temporary.name))
+        except (BadZipFile, OSError, RuntimeError, ValueError, NotImplementedError):
+            temporary.cleanup()
+            self.notice.setText("Не удалось прочитать ZIP. Допустимо до 200 кадров и 128 МБ изображений.")
+            return
+        if not files:
+            temporary.cleanup()
+            self.notice.setText("В ZIP нет кадров JPG или PNG.")
+            return
+        if not hasattr(self, "archive_dirs"):
+            self.archive_dirs = []
+        self.archive_dirs.append(temporary)
+        self.add_files(files)
+
+    @staticmethod
+    def extract_frames(path, directory):
+        with ZipFile(path) as archive:
+            entries = [item for item in archive.infolist() if not item.is_dir()
+                       and Path(item.filename).suffix.casefold() in (".jpg", ".jpeg", ".png")]
+            if (len(entries) > 200 or sum(item.file_size for item in entries) > 128 * 1024 * 1024
+                    or any(item.file_size > MAX_IMAGE_BYTES for item in entries)):
+                raise ValueError("Archive exceeds the image limits")
+            files = []
+            for index, item in enumerate(entries, start=1):
+                filename = Path(item.filename.replace("\\", "/")).name
+                safe_name = "".join(ch if ch.isalnum() or ch in " .-_" else "_" for ch in filename)
+                target = directory / f"{index:03d}-{safe_name[-120:]}"
+                target.write_bytes(archive.read(item))
+                files.append(target)
+            return files
+
     def choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "Выбрать кадры", "", "Изображения (*.jpg *.jpeg *.png)")
         self.add_files(paths)
@@ -1095,6 +1325,8 @@ class FocusWindow(QMainWindow):
         self.notice.setText(f"Добавлено кадров: {added}." if added else "Новых файлов JPG или PNG нет.")
         if self.import_list.count():
             self.tabs.setCurrentWidget(self.import_panel)
+            self.analyze_button.setText("Анализировать кадр" if self.import_list.count() == 1
+                                        else f"Анализировать набор · {self.import_list.count()}")
             self.analyze_button.setEnabled(True)
             if self.import_list.currentRow() < 0:
                 self.import_list.setCurrentRow(0)
@@ -1248,7 +1480,7 @@ class FocusWindow(QMainWindow):
             self.monitor.refresh()
 
     def select_incident(self, incident_id):
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentWidget(self.queue_panel)
         for widget in (self.filter_group, self.filter_class, self.filter_status):
             widget.blockSignals(True)
             widget.setCurrentIndex(0)

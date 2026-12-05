@@ -1,7 +1,8 @@
 from datetime import datetime, timedelta
+from html import escape
 from urllib.parse import quote
 
-from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt
+from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt, Signal
 from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
@@ -9,7 +10,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .domain import CATEGORIES, CITY_TIME, CLASSES, category, city_time, elapsed_hms
+from .domain import CATEGORIES, CITY_TIME, CLASSES, category, city_time, elapsed_hms, map_url
 from .report import fill_options
 
 
@@ -22,6 +23,8 @@ def local_time(value):
 
 
 class Mailbox(QWidget):
+    issues_changed = Signal(object)
+
     def __init__(self, api, preview, decode_image, open_incident, *, demo=False):
         super().__init__()
         self.api = api
@@ -66,6 +69,10 @@ class Mailbox(QWidget):
         self.notice = QLabel()
         self.notice.setWordWrap(True)
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.place = QLabel()
+        self.place.setTextFormat(Qt.TextFormat.RichText)
+        self.place.setOpenExternalLinks(True)
+        self.place.setWordWrap(True)
         self.body = QPlainTextEdit(readOnly=True)
         self.body.setAccessibleName("Текст письма и ответы")
 
@@ -101,7 +108,7 @@ class Mailbox(QWidget):
         middle.addLayout(filters)
         middle.addWidget(self.camera)
         middle.addWidget(self.list, 1)
-        for widget in (self.title, self.info, self.clock, self.notice):
+        for widget in (self.title, self.notice, self.info, self.place, self.clock):
             right.addWidget(widget)
         right.addWidget(self.body, 2)
         navigation = QHBoxLayout()
@@ -137,6 +144,7 @@ class Mailbox(QWidget):
         if rows == self.rows and self.services.topLevelItemCount():
             return
         self.rows = rows
+        self.issues_changed.emit({row["incident_id"] for row in rows if row.get("issue")})
         key = self.services.currentItem().data(0, ROLE) if self.services.currentItem() else ""
         key = tuple(key) if isinstance(key, list) else key
         self.services.blockSignals(True)
@@ -236,6 +244,7 @@ class Mailbox(QWidget):
     def show_detail(self, row):
         previous = self.photos.currentData() if self.current and row and self.current["id"] == row["id"] else None
         self.current = row
+        self.place.clear()
         self.photos.blockSignals(True)
         self.photos.clear()
         self.preview.show_image()
@@ -260,6 +269,12 @@ class Mailbox(QWidget):
                 lines.append(row["note"])
             self.info.setText(" · ".join(lines))
             self.notice.setText(row["issue"] or "")
+            link = map_url(row.get("location"))
+            place = escape(row.get("place") or "Место на карте")
+            if link:
+                self.place.setText(f'<b>Место</b> · <a href="{escape(link, quote=True)}">{place}</a>')
+            elif row.get("place"):
+                self.place.setText(f"<b>Место</b> · {place}")
             body = row.get("body") or row["evidence"]
             for reply in row.get("replies", []):
                 reference = f' · Вх. №{reply["reference"]}' if reply["reference"] else ""
@@ -279,7 +294,7 @@ class Mailbox(QWidget):
         self.retry.setVisible(bool(row and row["retry"]))
         self.accept.setVisible(bool(self.demo and row and row["can_reply"] and row["state"] == "Отправлено"))
         self.done.setVisible(bool(self.demo and row and row["can_reply"] and row["state"] == "Обработано"))
-        self.respond.setVisible(bool(row and row["can_reply"] and row["issue"] == "Проверить ответ службы"))
+        self.respond.setVisible(bool(row and row["can_reply"] and not self.demo))
         self.update_clock()
         self.show_photo()
 

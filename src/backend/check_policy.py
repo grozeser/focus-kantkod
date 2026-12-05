@@ -6,6 +6,8 @@ from typing import Callable
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
+from .analysis_config import DEFAULT_ANALYSIS, AnalysisSettings
+
 
 CITY_TIME = timezone(timedelta(hours=2))
 FLOOD_REPORT_SECONDS = 180
@@ -107,24 +109,28 @@ def select_checks(
     conditions: Conditions,
     *,
     requested: set[str] = frozenset(),
+    settings: AnalysisSettings = DEFAULT_ANALYSIS,
 ) -> dict[str, Decision]:
-    winter = now.astimezone(CITY_TIME).month in (11, 12, 1, 2, 3)
-    wind = conditions.wind
-    water = conditions.wet or frame.flood_open
+    month = now.astimezone(CITY_TIME).month
+    winter = month in settings.ice_months
+    wind = conditions.wind and month in settings.storm_months
+    water = frame.flood_open or (conditions.wet and month in settings.flood_months)
+    flood_interval = settings.flood_open_minutes if frame.flood_open else settings.flood_minutes
+    storm_interval = settings.storm_minutes * 60 if wind else 0
     ice = conditions.frost_risk or conditions.thaw_refreeze
     # Each tuple contains an immediate trigger, a reason and a control interval.
     rules = {
         "open_manhole": (frame.changed, "cover_changed", 120),
         "road_damage": (conditions.thaw_refreeze, "recent_thaw", 900),
-        "flooding": (False, "", (FLOOD_REPORT_SECONDS if frame.flood_open else 900) if water else 0),
+        "flooding": (False, "", flood_interval * 60 if water else 0),
         "fire_smoke": (frame.urgent_candidate, "urgent_candidate", 30),
         "streetlight_outage": (frame.changed, "light_changed", 120),
-        "fallen_tree": (False, "", 300 if wind else 0),
-        "wind_damage": (False, "", 300 if wind else 0),
-        "pole_damage": (False, "", 300 if wind else 0),
+        "fallen_tree": (False, "", storm_interval),
+        "wind_damage": (False, "", storm_interval),
+        "pole_damage": (False, "", storm_interval),
         "hanging_wire": (frame.urgent_candidate, "urgent_candidate", 30 if wind or ice else 300),
         "snow_blockage": (False, "", 90 if conditions.snow else 0),
-        "road_ice": (False, "", 1800 if winter else 0),
+        "road_ice": (False, "", settings.ice_minutes * 60 if winter else 0),
         "roof_ice": (False, "", 180 if winter and conditions.thaw_refreeze else 0),
         "road_sign_damage": (frame.changed, "sign_changed", 300 if wind else 3600),
         "unreadable_parking_sign": (frame.changed, "sign_changed", 3600),

@@ -3,6 +3,74 @@ info:
   title: Фокус · локальный API
   version: 0.2.0
 paths:
+  /api/v1/settings/analysis:
+    get:
+      summary: Read Analysis Settings
+      operationId: read_analysis_settings_api_v1_settings_analysis_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisSettings'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
+    put:
+      summary: Write Analysis Settings
+      operationId: write_analysis_settings_api_v1_settings_analysis_put
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalysisSettings'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalysisSettings'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/settings/weather:
+    get:
+      summary: Read Analysis Forecast
+      operationId: read_analysis_forecast_api_v1_settings_weather_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForecastView'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+      security:
+      - HTTPBearer: []
   /api/v1/health:
     get:
       summary: Health
@@ -976,6 +1044,107 @@ paths:
           description: Unprocessable Content
 components:
   schemas:
+    AnalysisSettings:
+      properties:
+        flood_minutes:
+          type: integer
+          maximum: 180.0
+          minimum: 1.0
+          title: Flood Minutes
+          default: 15
+        flood_open_minutes:
+          type: integer
+          maximum: 180.0
+          minimum: 1.0
+          title: Flood Open Minutes
+          default: 3
+        ice_minutes:
+          type: integer
+          maximum: 180.0
+          minimum: 1.0
+          title: Ice Minutes
+          default: 30
+        storm_minutes:
+          type: integer
+          maximum: 180.0
+          minimum: 1.0
+          title: Storm Minutes
+          default: 5
+        flood_months:
+          items:
+            type: integer
+            maximum: 12.0
+            minimum: 1.0
+          type: array
+          maxItems: 12
+          minItems: 1
+          uniqueItems: true
+          title: Flood Months
+          default:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
+          - 8
+          - 9
+          - 10
+          - 11
+          - 12
+        ice_months:
+          items:
+            type: integer
+            maximum: 12.0
+            minimum: 1.0
+          type: array
+          maxItems: 12
+          minItems: 1
+          uniqueItems: true
+          title: Ice Months
+          default:
+          - 1
+          - 2
+          - 3
+          - 11
+          - 12
+        storm_months:
+          items:
+            type: integer
+            maximum: 12.0
+            minimum: 1.0
+          type: array
+          maxItems: 12
+          minItems: 1
+          uniqueItems: true
+          title: Storm Months
+          default:
+          - 1
+          - 2
+          - 3
+          - 4
+          - 5
+          - 6
+          - 7
+          - 8
+          - 9
+          - 10
+          - 11
+          - 12
+        gust_threshold:
+          type: number
+          maximum: 80.0
+          minimum: 5.0
+          title: Gust Threshold
+          default: 15
+        manual_weather:
+          anyOf:
+          - $ref: '#/components/schemas/ManualWeather'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: AnalysisSettings
     ApiError:
       properties:
         detail:
@@ -1289,6 +1458,35 @@ components:
       - unreadable_parking_sign
       - possible_serious_injury
       title: ClassId
+    ControlFrame:
+      properties:
+        frame_id:
+          type: string
+          format: uuid
+          title: Frame Id
+        camera_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Camera Id
+        captured_at:
+          type: string
+          format: date-time
+          title: Captured At
+        kind:
+          type: string
+          enum:
+          - flood
+          - deadline
+          - finished
+          title: Kind
+      type: object
+      required:
+      - frame_id
+      - camera_id
+      - captured_at
+      - kind
+      title: ControlFrame
     DispatchAction:
       properties:
         action:
@@ -1422,6 +1620,66 @@ components:
       - code
       - message
       title: ErrorDetail
+    ForecastHour:
+      properties:
+        at:
+          type: string
+          format: date-time
+          title: At
+        gust_m_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Gust M S
+        precipitation_mm:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Precipitation Mm
+        air_c:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Air C
+        snowfall_cm:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Snowfall Cm
+        freezing_rain:
+          type: boolean
+          title: Freezing Rain
+          default: false
+      type: object
+      required:
+      - at
+      title: ForecastHour
+    ForecastView:
+      properties:
+        status:
+          type: string
+          enum:
+          - fresh
+          - stale
+          - unavailable
+          title: Status
+        updated_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Updated At
+        hours:
+          items:
+            $ref: '#/components/schemas/ForecastHour'
+          type: array
+          title: Hours
+      type: object
+      required:
+      - status
+      - updated_at
+      - hours
+      title: ForecastView
     Frame:
       properties:
         id:
@@ -1515,7 +1773,7 @@ components:
         app_version:
           type: string
           title: App Version
-          default: 6.0.1
+          default: 1.0.0
         api_version:
           type: string
           title: Api Version
@@ -1655,6 +1913,17 @@ components:
             format: uuid
           - type: 'null'
           title: After Frame Id
+        after_captured_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: After Captured At
+        control_frames:
+          items:
+            $ref: '#/components/schemas/ControlFrame'
+          type: array
+          title: Control Frames
         related_frames:
           items:
             $ref: '#/components/schemas/RelatedFrame'
@@ -1948,6 +2217,39 @@ components:
       required:
       - index
       title: MailRoute
+    ManualWeather:
+      properties:
+        air_c:
+          type: number
+          maximum: 65.0
+          minimum: -60.0
+          title: Air C
+          default: 0
+        gust_m_s:
+          type: number
+          maximum: 100.0
+          minimum: 0.0
+          title: Gust M S
+          default: 0
+        precipitation_mm:
+          type: number
+          maximum: 250.0
+          minimum: 0.0
+          title: Precipitation Mm
+          default: 0
+        snowfall_cm:
+          type: number
+          maximum: 100.0
+          minimum: 0.0
+          title: Snowfall Cm
+          default: 0
+        freezing_rain:
+          type: boolean
+          title: Freezing Rain
+          default: false
+      additionalProperties: false
+      type: object
+      title: ManualWeather
     Observation:
       properties:
         id:

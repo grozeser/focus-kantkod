@@ -68,6 +68,24 @@ def wait_job(api, job_id):
     pytest.fail("Analysis job did not complete")
 
 
+def test_auto_routes_reliable_addressed_incident_and_leaves_unmapped_for_review(tmp_path, payload, monkeypatch):
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
+    app = create_app(tmp_path / "profile", payload, "integration-token", mock=True, direct_mail=True,
+                     require_confirmation=True, auto_known_routes=True)
+    with TestClient(app, headers=HEADERS) as api:
+        for camera in ("demo-1", "demo-unmapped"):
+            frame_id = upload(api, payload, "02-flooding", camera=camera)
+            assert wait_job(api, submit(api, frame_id))["status"] == "done"
+        incidents = {row["camera_id"]: row for row in api.get(API + "/incidents").json()}
+        addressed = incidents["demo-1"]
+        assert addressed["status"] == "confirmed"
+        assert len(addressed["dispatch"]["deliveries"]) == 1
+        assert incidents["demo-unmapped"]["status"] == "review"
+        assert not incidents["demo-unmapped"]["dispatch"]
+        detail = api.get(API + f"/incidents/{addressed['id']}").json()
+        assert "auto_dispatch" in {event["action"] for event in detail["history"]}
+
+
 def test_tree_and_wire_use_one_ticket_and_two_routes(tmp_path, payload, monkeypatch):
     profile = tmp_path / "combined"
     monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
@@ -506,7 +524,10 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
                 wait_for(window.mailbox.done.isEnabled)
                 window.mailbox.done.click()
                 wait_for(lambda: "Завершено" in window.dispatch_info.text())
-                assert "После работ" in [window.evidence.tabText(i) for i in range(window.evidence.count())]
+                assert any(window.evidence.tabText(i).startswith("После работ\n")
+                           for i in range(window.evidence.count()))
+                assert any(window.evidence.tabText(i).startswith("По ответу службы\n")
+                           for i in range(window.evidence.count()))
                 window.mailbox.search.setText("Возможный гололёд")
                 wait_for(lambda: window.mailbox.list.count() == 1 and "Наледь на одной полосе" in window.mailbox.body.toPlainText())
                 assert "С отправки " in window.mailbox.clock.text()

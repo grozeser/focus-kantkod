@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 
 from src.vision.agents import EVENT_AGENTS
 from src.vision.catalog import ACTIVE_FAMILIES
@@ -194,6 +195,18 @@ QUEUE_STATUSES = {
     "overdue": "Не выполнено",
     "completed_late": "Выполнено",
 }
+
+
+def map_url(point):
+    if not isinstance(point, dict):
+        return None
+    try:
+        longitude, latitude = float(point["longitude"]), float(point["latitude"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not (isfinite(longitude) and isfinite(latitude) and -180 <= longitude <= 180 and -90 <= latitude <= 90):
+        return None
+    return f"https://yandex.ru/maps/?pt={longitude},{latitude}&z=18"
 
 
 def queue_status(incident, now):

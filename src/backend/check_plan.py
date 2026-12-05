@@ -13,6 +13,7 @@ from src.vision.adapter import checked_zones
 from src.vision.catalog import ACTIVE_FAMILIES
 from src.vision.agents import DEFAULT_AGENTS
 
+from .analysis_config import DEFAULT_ANALYSIS, KALININGRAD
 from .check_policy import Conditions, Decision, ForecastCache, ForecastHour, WEATHER_SCHEDULED, ZoneFrame, measure, select_checks
 from .models import Camera, VisionWarning
 from .weather import NoWeatherRedirect, WeatherHints
@@ -92,6 +93,7 @@ def scheduled_check(agent, schedule, now, hour, area, earlier, flood_boost):
 class AnalysisPlanner:
     def __init__(self, *, mock=False, fetch=fetch_forecast):
         self.mock = mock
+        self.settings = DEFAULT_ANALYSIS
         self.weather = ForecastCache(fetch)
         self.archive = WeatherHints()
         self.checked: dict[tuple[str, str], dict[str, datetime]] = {}
@@ -100,13 +102,29 @@ class AnalysisPlanner:
         self.latest: dict[str, dict] = {}
         self.demo_clock: dict[str, datetime] = {}
 
-    def context(self, camera, now, captured=None):
+    def current_forecast(self, now):
+        samples, status = self.weather.get(KALININGRAD, now) if not self.mock else ([], "unavailable")
+        previous = self.weather.snapshot.get(KALININGRAD)
+        hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        return {
+            "status": status, "updated_at": previous[0] if previous else None,
+            "hours": [item for item in samples if hour <= item.at < hour + timedelta(hours=4)],
+        }
+
+    def context(self, camera, now, captured=None, settings=None):
+        settings = settings or self.settings
+        if override := settings.manual_weather:
+            at = captured or now
+            sample = ForecastHour(at, override.gust_m_s, override.precipitation_mm, override.air_c,
+                                  override.snowfall_cm, override.freezing_rain)
+            conditions = Conditions.at(at, [sample], gust_threshold=settings.gust_threshold)
+            return WeatherContext(conditions, "manual", conditions.wet, override.precipitation_mm >= 5)
         if self.mock and camera.demo_weather:
             if camera.demo_weather == "storm":
                 conditions = Conditions.at(now, [
                     ForecastHour(now - timedelta(hours=2), 18, 3, 3, 2),
                     ForecastHour(now, 17, 1, -2, 1, True),
-                ])
+                ], gust_threshold=settings.gust_threshold)
                 return WeatherContext(conditions, "demo_storm", True)
             return WeatherContext(status="demo_calm")
         point = camera.weather_location or camera.location
@@ -121,7 +139,7 @@ class AnalysisPlanner:
                    if hour - timedelta(hours=5) <= sample.at <= hour)
         forecast = sum(sample.precipitation_mm or 0 for sample in samples
                        if hour < sample.at <= hour + timedelta(hours=3))
-        conditions = Conditions.at(captured, samples)
+        conditions = Conditions.at(captured, samples, gust_threshold=settings.gust_threshold)
         conditions = replace(conditions, wet=forecast > 0 or any(
             (sample.precipitation_mm or 0) > 0 for sample in samples if sample.at == hour
         ))
@@ -132,7 +150,8 @@ class AnalysisPlanner:
         if self.mock and camera.demo_weather:
             now = self.demo_clock.get(camera.id, now - timedelta(minutes=2)) + timedelta(minutes=2)
             self.demo_clock[camera.id] = now
-        weather = self.context(camera, now, captured)
+        settings = self.settings
+        weather = self.context(camera, now, captured, settings)
         at = now if self.mock and camera.demo_weather else captured or now
         local_hour = at.astimezone(timezone(timedelta(hours=camera.utc_offset_hours))).hour
         lights_on = in_hours(local_hour, *camera.lighting_hours)
@@ -162,6 +181,7 @@ class AnalysisPlanner:
                         urgent_candidate=changed, lights_expected_on=lights_on, flood_open=flood_open,
                     ),
                     weather.conditions, requested=enabled if manual else (frozenset() if camera.conditional_checks else enabled - WEATHER_SCHEDULED),
+                    settings=settings,
                 )
                 if not manual and readable and not blurred:
                     for kind in enabled.intersection(camera.scheduled_agents):

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 from openpyxl import load_workbook
 from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, QTimer
@@ -138,7 +139,7 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(window.close)
         filters = (window.filter_group, window.filter_class, window.filter_status)
         self.assertEqual(window.filter_group.count(), 4)
-        self.assertEqual(window.filter_status.count(), 6)
+        self.assertEqual(window.filter_status.count(), 7)
         for index in range(1, window.filter_group.count()):
             window.filter_group.setCurrentIndex(index)
             self.assertEqual(window.filter_class.count(), 16)
@@ -149,7 +150,7 @@ class DesktopTests(unittest.TestCase):
             active.engaged.emit()
             self.assertEqual([box for box in filters if box.property("featured")], [active])
         self.assertEqual([button.accessibleName() for button in window.navigation.buttons()],
-                         ["Инциденты", "Почта", "Проблемные места", "Настройки"])
+                         ["Сводка", "Инциденты", "Кадры", "Почта", "Проблемные места", "Настройки"])
         places_index = window.tabs.indexOf(window.report)
         window.navigation.button(places_index).click()
         self.assertIs(window.tabs.currentWidget(), window.report)
@@ -162,6 +163,7 @@ class DesktopTests(unittest.TestCase):
         window = FocusWindow(self.demo, "", demo=True)
         self.addCleanup(window.close)
         window.show()
+        window.tabs.setCurrentWidget(window.queue_panel)
         self.assertEqual(window.filter_group.currentData(), "")
         self.assertEqual(window.filter_class.count(), 46)
         QTest.mouseClick(window.filter_class, Qt.MouseButton.LeftButton)
@@ -247,6 +249,25 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(reopened_result["status"], "closed")
         self.assertEqual([entry["action"] for entry in reopened_result["history"]], ["confirm", "assign", "close"])
 
+    def test_extract_frames_flattens_zip_paths_and_rejects_excessive_batches(self):
+        directory = Path(self.directory.name)
+        archive = directory / "Кадры.zip"
+        sample = (directory / "sample-1.png").read_bytes()
+        destination = directory / "import"
+        destination.mkdir()
+        with ZipFile(archive, "w") as bundle:
+            bundle.writestr("../кадр.png", sample)
+            bundle.writestr("other/кадр.png", sample)
+            bundle.writestr("прочти.txt", "skip")
+        files = FocusWindow.extract_frames(archive, destination)
+        self.assertEqual(len(files), 2)
+        self.assertTrue(all(path.parent == destination and path.read_bytes() == sample for path in files))
+        with ZipFile(archive, "w") as bundle:
+            for index in range(201):
+                bundle.writestr(f"{index}.png", b"")
+        with self.assertRaises(ValueError):
+            FocusWindow.extract_frames(archive, destination)
+
     def test_import_and_demo_analysis_from_cyrillic_path(self):
         filename = Path(self.directory.name) / "Кадр из папки.png"
         filename.write_bytes((Path(self.directory.name) / "sample-1.png").read_bytes())
@@ -317,7 +338,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(outcomes(), ["done", "failed"])
         window.select_incident("incident-2")
         wait_until(lambda: window.current_incident and window.current_incident["id"] == "incident-2")
-        self.assertEqual(window.tabs.currentIndex(), 0)
+        self.assertIs(window.tabs.currentWidget(), window.queue_panel)
         self.assertEqual(window.current_incident["class_id"], "flooding")
         self.assertEqual(window.current_incident["observation_count"], 3)
         window.resize(window.minimumSize())
@@ -501,7 +522,7 @@ class DesktopTests(unittest.TestCase):
         incident_id = next(key for key, row in window.incidents.items() if row.get("demo_scenario"))
         window.select_incident(incident_id)
         wait_until(lambda: window.evidence.count() == 2)
-        self.assertEqual(window.evidence.tabText(1), "Ракурс 1")
+        self.assertTrue(window.evidence.tabText(1).startswith("Другой ракурс\n"))
         window.next_photo.click()
         self.assertEqual(window.evidence.currentIndex(), 1)
         window.prev_photo.click()
@@ -509,7 +530,7 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(window.detail_timer.isActive())
         self.assertTrue(window.incident_clock_label.text().startswith("С регистрации · "))
         window.choose_after()
-        wait_until(lambda: window.evidence.tabText(window.evidence.currentIndex()) == "После работ")
+        wait_until(lambda: window.evidence.tabText(window.evidence.currentIndex()).startswith("После работ\n"))
         self.assertEqual(window.evidence.count(), 3)
         window.confirm_incident.click()
         wait_until(lambda: not window.confirm_incident.isVisible())

@@ -111,6 +111,7 @@ QScrollArea#placeDetails, QWidget#placeDetailsViewport, QWidget#placeDetailsCont
 QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled {
     background: #d9b9c0; color: #664852; border-color: rgba(255, 230, 231, 65);
 }
+QPushButton#dashboardMetric { font-size: 15px; font-weight: 650; padding: 10px 12px; }
 QPushButton#primary { background: #fff3f2; color: #3d1826; border-color: #fff5f4; font-weight: 700; }
 QPushButton#primary:hover { background: #ffd9dd; }
 QPushButton#primary:disabled { background: #f2e1e3; color: #765763; border-color: #f5e5e7; }
