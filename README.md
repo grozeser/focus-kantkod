@@ -12,6 +12,15 @@
 
 При первом запуске доступны 15 подписанных учебных карточек, по пять в каждой категории. Они подготовлены по предоставленным командой изображениям с синтетическими происшествиями. Время и адреса учебного сценария указаны отдельно от меток на исходных фонах.
 
+## Материалы защиты
+
+- [Презентация, 11 слайдов](https://github.com/grozeser/focus-kantkod/releases/download/v1.0.0/Focus-1.0-Defense-Final.pptx)
+- [Речь на 3 минуты](https://github.com/grozeser/focus-kantkod/releases/download/v1.0.0/Focus-1.0-Speech-Final.txt)
+- [Скринкаст, 90 секунд](https://github.com/grozeser/focus-kantkod/releases/download/v1.0.0/Focus-1.0-Screencast.mp4)
+- [Текст к скринкасту с таймкодами](https://github.com/grozeser/focus-kantkod/releases/download/v1.0.0/Focus-1.0-Screencast-Script.txt)
+
+![Сводка Фокуса 1.0 с 15 учебными инцидентами](docs/focus-1.0-dashboard.jpg)
+
 ## Что показать жюри
 
 | Экран | Что показать |
