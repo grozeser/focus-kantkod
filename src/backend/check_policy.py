@@ -8,6 +8,8 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 
 CITY_TIME = timezone(timedelta(hours=2))
+FLOOD_REPORT_SECONDS = 180
+WEATHER_SCHEDULED = frozenset({"flooding", "road_ice", "fallen_tree", "wind_damage", "pole_damage"})
 
 
 @dataclass(frozen=True)
@@ -30,7 +32,7 @@ class ForecastCache:
 
     def get(self, point: tuple[float, float], now: datetime) -> tuple[list[ForecastHour], str]:
         saved = self.snapshot.get(point)
-        if saved and now - saved[0] < timedelta(hours=6):
+        if saved and now - saved[0] < timedelta(hours=1):
             return saved[1], "fresh"
         retry = self.retry_after.get(point)
         if retry is None or now >= retry:
@@ -43,7 +45,7 @@ class ForecastCache:
                 self.retry_after.pop(point, None)
                 return hours, "fresh"
             self.retry_after[point] = now + timedelta(minutes=15)
-        if saved and now - saved[0] < timedelta(hours=12):
+        if saved and now - saved[0] < timedelta(hours=2):
             return saved[1], "stale"
         return [], "unavailable"
 
@@ -67,7 +69,7 @@ class Conditions:
         freezing_rain = any(hour.freezing_rain for hour in current)
         freezing = freezing_rain or any(hour.air_c is not None and hour.air_c <= 0 for hour in current)
         return cls(
-            wind=any(hour.gust_m_s is not None and hour.gust_m_s >= gust_threshold for hour in recent),
+            wind=any(hour.gust_m_s is not None and hour.gust_m_s >= gust_threshold for hour in current),
             wet=wet,
             snow=any((hour.snowfall_cm or 0) > 0 for hour in recent),
             frost_risk=freezing_rain or cold and wet,
@@ -84,7 +86,7 @@ class ZoneFrame:
     crossing_candidate: bool = False
     urgent_candidate: bool = False
     lights_expected_on: bool = False
-    water_alert: bool = False
+    flood_open: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,22 +110,21 @@ def select_checks(
 ) -> dict[str, Decision]:
     winter = now.astimezone(CITY_TIME).month in (11, 12, 1, 2, 3)
     wind = conditions.wind
-    water = conditions.wet or conditions.thaw_refreeze or frame.water_alert
+    water = conditions.wet or frame.flood_open
     ice = conditions.frost_risk or conditions.thaw_refreeze
-    road_ice = ice and (winter or conditions.freezing)
     # Each tuple contains an immediate trigger, a reason and a control interval.
     rules = {
         "open_manhole": (frame.changed, "cover_changed", 120),
         "road_damage": (conditions.thaw_refreeze, "recent_thaw", 900),
-        "flooding": (frame.water_alert, "water_alert", 30 if water else 300),
+        "flooding": (False, "", (FLOOD_REPORT_SECONDS if frame.flood_open else 900) if water else 0),
         "fire_smoke": (frame.urgent_candidate, "urgent_candidate", 30),
         "streetlight_outage": (frame.changed, "light_changed", 120),
-        "fallen_tree": (frame.changed, "obstacle_changed", 30 if wind else 0),
-        "wind_damage": (frame.changed, "object_changed", 90 if wind else 0),
-        "pole_damage": (frame.changed, "object_changed", 90 if wind else 0),
+        "fallen_tree": (False, "", 300 if wind else 0),
+        "wind_damage": (False, "", 300 if wind else 0),
+        "pole_damage": (False, "", 300 if wind else 0),
         "hanging_wire": (frame.urgent_candidate, "urgent_candidate", 30 if wind or ice else 300),
         "snow_blockage": (False, "", 90 if conditions.snow else 0),
-        "road_ice": (False, "", 90 if road_ice else 0),
+        "road_ice": (False, "", 1800 if winter else 0),
         "roof_ice": (False, "", 180 if winter and conditions.thaw_refreeze else 0),
         "road_sign_damage": (frame.changed, "sign_changed", 300 if wind else 3600),
         "unreadable_parking_sign": (frame.changed, "sign_changed", 3600),

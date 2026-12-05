@@ -1,7 +1,7 @@
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -13,7 +13,7 @@ from src.vision.adapter import checked_zones
 from src.vision.catalog import ACTIVE_FAMILIES
 from src.vision.agents import DEFAULT_AGENTS
 
-from .check_policy import Conditions, Decision, ForecastCache, ForecastHour, ZoneFrame, measure, select_checks
+from .check_policy import Conditions, Decision, ForecastCache, ForecastHour, WEATHER_SCHEDULED, ZoneFrame, measure, select_checks
 from .models import Camera, VisionWarning
 from .weather import NoWeatherRedirect, WeatherHints
 
@@ -109,7 +109,7 @@ class AnalysisPlanner:
                 ])
                 return WeatherContext(conditions, "demo_storm", True)
             return WeatherContext(status="demo_calm")
-        point = camera.weather_location
+        point = camera.weather_location or camera.location
         if self.mock or point is None or captured is None or captured > now:
             return WeatherContext()
         if now - captured > timedelta(hours=2):
@@ -121,9 +121,13 @@ class AnalysisPlanner:
                    if hour - timedelta(hours=5) <= sample.at <= hour)
         forecast = sum(sample.precipitation_mm or 0 for sample in samples
                        if hour < sample.at <= hour + timedelta(hours=3))
-        return WeatherContext(Conditions.at(captured, samples), status, past > 0, max(past, forecast) >= 5)
+        conditions = Conditions.at(captured, samples)
+        conditions = replace(conditions, wet=forecast > 0 or any(
+            (sample.precipitation_mm or 0) > 0 for sample in samples if sample.at == hour
+        ))
+        return WeatherContext(conditions, status, past > 0, max(past, forecast) >= 5)
 
-    def plan(self, image: Path, camera: Camera, zones: Mapping, *, manual=False, captured=None, now=None):
+    def plan(self, image: Path, camera: Camera, zones: Mapping, *, manual=False, captured=None, now=None, flood_open=False):
         now = now or datetime.now(timezone.utc)
         if self.mock and camera.demo_weather:
             now = self.demo_clock.get(camera.id, now - timedelta(minutes=2)) + timedelta(minutes=2)
@@ -155,13 +159,13 @@ class AnalysisPlanner:
                     enabled, at, self.checked.get(key, {}),
                     ZoneFrame(
                         blurred=blurred, readable=readable, changed=changed, crossing_candidate=changed,
-                        urgent_candidate=changed, lights_expected_on=lights_on, water_alert=weather.flood_boost,
+                        urgent_candidate=changed, lights_expected_on=lights_on, flood_open=flood_open,
                     ),
-                    weather.conditions, requested=enabled if manual or not camera.conditional_checks else frozenset(),
+                    weather.conditions, requested=enabled if manual else (frozenset() if camera.conditional_checks else enabled - WEATHER_SCHEDULED),
                 )
                 if not manual and readable and not blurred:
                     for kind in enabled.intersection(camera.scheduled_agents):
-                        if kind != "overflowing_container":
+                        if kind not in WEATHER_SCHEDULED and kind != "overflowing_container":
                             decisions[kind] = scheduled_check(
                                 kind, camera.scheduled_agents[kind], at, local_hour, area,
                                 self.checked_samples.get((*key, kind)), weather.flood_boost,

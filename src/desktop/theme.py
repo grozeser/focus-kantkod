@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+import re
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontDatabase, QIcon, QLinearGradient, QPainter, QPixmap, QRadialGradient
@@ -20,20 +21,31 @@ def load_font():
     QFontDatabase.addApplicationFont(str(FONT_FILE))
 
 
+THEMES = {"brand": "Фирменная", "light": "Светлая", "dark": "Тёмная"}
+BACKDROPS = {
+    "brand": (("#1c0809", "#550828", "#22061a"),
+              (("#a0300f", "#700923"), ("#a92d0d", "#7d0e25"), ("#7c392b", "#631431"))),
+    "light": (("#fff3e9", "#f0d7e2", "#e7d8eb"),
+              (("#f9c99e", "#f6d5bd"), ("#edb0c5", "#f4cbdb"), ("#fff2dc", "#f0d4da"))),
+    "dark": (("#161017", "#282030", "#151724"),
+             (("#59372b", "#32232f"), ("#683347", "#37223a"), ("#423655", "#2d253f"))),
+}
+
+
 class FocusBackdrop(QWidget):
+    theme = "brand"
+
     def paintEvent(self, event):
         painter = QPainter(self)
         width, height = self.width(), self.height()
         base = QLinearGradient(0, 0, width, height)
-        base.setColorAt(0, QColor('#1c0809'))
-        base.setColorAt(0.55, QColor('#550828'))
-        base.setColorAt(1, QColor('#22061a'))
+        stops, accents = BACKDROPS[self.theme]
+        for offset, color in zip((0, 0.55, 1), stops):
+            base.setColorAt(offset, QColor(color))
         painter.fillRect(self.rect(), base)
 
-        for x, y, size, start, middle in (
-            (0.10, 0.96, 0.58, '#a0300f', '#700923'),
-            (0.97, -0.14, 0.68, '#a92d0d', '#7d0e25'),
-            (0.63, 0.49, 0.48, '#7c392b', '#631431'),
+        for (x, y, size), (start, middle) in zip(
+            ((0.10, 0.96, 0.58), (0.97, -0.14, 0.68), (0.63, 0.49, 0.48)), accents,
         ):
             light = QRadialGradient(QPointF(width * x, height * y), max(1, width * size))
             light.setColorAt(0, QColor(start))
@@ -149,3 +161,42 @@ QTableCornerButton::section { background: #7f4055; border: 0; }
 QSplitter::handle { background: transparent; width: 10px; }
 QToolTip { background: #572637; color: #fff3f5; border: 1px solid #edb8c3; border-radius: 8px; }
 """.replace("@ARROW@", (ASSETS / "dropdown.svg").as_posix())
+
+
+DARK_THEME = {
+    "#3d1826": "#fff0f8", "#40192a": "#211522", "#eacbd0": "#52384e",
+    "#f9e3e6": "#63455e", "#d9b9c0": "#453346", "#664852": "#d7bccf",
+    "#dfc1ca": "#332635", "#f6e2e5": "#432d44", "#f0d4da": "#53384e",
+    "#73374d": "#33243a", "#7f4055": "#49314d", "#fae3e6": "#66405e",
+    "#eec6cd": "#e9c2d6", "#fff3f2": "#51354d", "#ffd9dd": "#69516a",
+    "#f2e1e3": "#452f43", "#765763": "#e2c5d7",
+    "rgba(255, 220, 225, 72)": "rgba(48, 34, 54, 210)",
+    "rgba(255, 220, 225, 65)": "rgba(49, 33, 54, 220)",
+    "rgba(255, 234, 237, 78)": "rgba(87, 60, 83, 190)",
+    "rgba(255, 228, 231, 104)": "rgba(104, 75, 96, 210)",
+    "rgba(255, 234, 236, 104)": "rgba(33, 26, 42, 200)",
+}
+LIGHT_THEME = {
+    "#fff6f7": "#402535", "#fae6e9": "#674559", "#fde9ec": "#4c2b43",
+    "#fff4f4": "#43263e", "#eec6cd": "#e8bdd2", "#eacbd0": "#f7e1e9",
+    "#f9e3e6": "#fff1ea", "#dfc1ca": "#fff3f1", "#73374d": "#fff0ec",
+    "#7f4055": "#eac7d9", "#ffe4a5": "#95416c",
+    "rgba(255, 220, 225, 72)": "rgba(255, 250, 243, 185)",
+    "rgba(255, 220, 225, 65)": "rgba(91, 37, 68, 238)",
+    "rgba(255, 234, 237, 78)": "rgba(255, 246, 238, 210)",
+    "rgba(255, 228, 231, 104)": "rgba(245, 214, 223, 240)",
+    "rgba(70, 27, 46, 170)": "#f4dae6",
+}
+
+
+def theme_style(theme):
+    if theme == "brand":
+        return STYLE
+    colors = LIGHT_THEME if theme == "light" else DARK_THEME
+    tokens = re.compile("|".join(map(re.escape, colors)))
+    style = tokens.sub(lambda match: colors[match[0]], STYLE)
+    if theme == "light":
+        style += '\nQWidget#header QLabel { color: #fff5f6; }'
+    else:
+        style += '\nQPushButton#pendingIndicator { background: #ffe4ed; }'
+    return style

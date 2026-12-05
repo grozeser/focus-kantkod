@@ -3,9 +3,12 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QFormLayout, QLabel, QPushButton, QSpinBox, QTabWidget, QTextBrowser,
+    QComboBox, QFormLayout, QLabel, QPushButton, QSpinBox, QTabWidget, QTextBrowser,
     QVBoxLayout, QWidget,
 )
+
+
+from .theme import THEMES
 
 
 HELP = """
@@ -39,6 +42,7 @@ HELP = """
 
 class SettingsPanel(QTabWidget):
     refresh_changed = Signal(int)
+    theme_changed = Signal(str)
 
     def __init__(self, profile: Path | None):
         super().__init__()
@@ -46,6 +50,12 @@ class SettingsPanel(QTabWidget):
 
         general = QWidget()
         form = QFormLayout(general)
+        self.theme = QComboBox()
+        for key, name in THEMES.items():
+            self.theme.addItem(name, key)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(self.read("interface/theme", "brand", str))))
+        self.theme.currentIndexChanged.connect(self.save_theme)
+        form.addRow("Тема оформления", self.theme)
         self.refresh = QSpinBox()
         self.refresh.setRange(5, 60)
         self.refresh.setSuffix(" с")
@@ -95,3 +105,9 @@ class SettingsPanel(QTabWidget):
         if self.settings is not None:
             self.settings.setValue("interface/refresh_seconds", seconds)
         self.refresh_changed.emit(seconds)
+
+    def save_theme(self, _index):
+        theme = self.theme.currentData()
+        if self.settings is not None:
+            self.settings.setValue("interface/theme", theme)
+        self.theme_changed.emit(theme)

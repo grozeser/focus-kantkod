@@ -1,8 +1,8 @@
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
-from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QImageReader
+from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt
+from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem,
@@ -22,7 +22,7 @@ def local_time(value):
 
 
 class Mailbox(QWidget):
-    def __init__(self, api, preview, decode_image, open_incident, inbox, *, demo=False):
+    def __init__(self, api, preview, decode_image, open_incident, *, demo=False):
         super().__init__()
         self.api = api
         self.preview = preview
@@ -87,20 +87,19 @@ class Mailbox(QWidget):
         split = QSplitter()
         panels = [QFrame(objectName="workspace") for _ in range(3)]
         left, middle, right = [QVBoxLayout(panel) for panel in panels]
-        left.addWidget(QLabel("Службы"))
+        left.addWidget(QLabel("Службы", objectName="queueHeading"))
         left.addWidget(self.services)
         reload_button = QPushButton("Обновить почту")
         reload_button.clicked.connect(self.refresh)
         left.addWidget(reload_button)
-        if inbox and inbox.is_dir():
-            shortcut = QPushButton("Тестовый ящик EML")
-            shortcut.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(inbox))))
-            left.addWidget(shortcut)
+        middle.addWidget(QLabel("Журнал отправки", objectName="queueHeading"))
         middle.addWidget(self.folder)
         middle.addWidget(self.search)
-        middle.addWidget(self.period)
+        filters = QHBoxLayout()
+        filters.addWidget(self.period)
+        filters.addWidget(self.state)
+        middle.addLayout(filters)
         middle.addWidget(self.camera)
-        middle.addWidget(self.state)
         middle.addWidget(self.list, 1)
         for widget in (self.title, self.info, self.clock, self.notice):
             right.addWidget(widget)
@@ -213,6 +212,7 @@ class Mailbox(QWidget):
             if row["id"] == previous:
                 target = item
         self.list.setCurrentItem(target or self.list.item(0))
+        self.list.setToolTip(f"Писем по выбранным фильтрам: {self.list.count()}")
         self.list.blockSignals(False)
         self.select(self.list.currentItem())
 
@@ -248,6 +248,10 @@ class Mailbox(QWidget):
             kind = CLASSES.get(row["class_id"], row["class_id"])
             self.title.setText(row.get("subject") or f'№{row["incident_id"][:8].upper()} · {kind}')
             lines = [row["state"], f'Обнаружено {local_time(row["observed_at"])}']
+            if row["service"]:
+                lines.append(row["service"])
+            if row["sent_at"]:
+                lines.append(f'Отправлено {local_time(row["sent_at"])}')
             if row["recipient"]:
                 lines.append(f'Кому фактически отправлено или назначено: {row["recipient"]}')
             if row["reminder_at"]:
@@ -262,8 +266,12 @@ class Mailbox(QWidget):
                 body += f'\n\nОтвет службы · {local_time(reply["received_at"])}{reference}\n{reply["text"]}'
             self.body.setPlainText(body)
             self.photos.addItem("Кадр до работ", row["photo_id"])
-            if row["after_frame_id"]:
-                self.photos.addItem("Кадр после работ", row["after_frame_id"])
+            for key, label in (("flood_frame_id", "Последняя проверка подтопления"),
+                               ("deadline_frame_id", "Кадр по истечении срока"),
+                               ("finished_frame_id", "Кадр по сообщению службы"),
+                               ("after_frame_id", "Кадр после проверки устранения")):
+                if frame_id := row.get(key):
+                    self.photos.addItem(label, frame_id)
             self.photos.setCurrentIndex(max(0, self.photos.findData(previous)))
         self.photos.blockSignals(False)
         self.open.setEnabled(bool(row))

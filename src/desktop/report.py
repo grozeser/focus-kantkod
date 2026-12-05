@@ -59,6 +59,7 @@ class PeriodButton(QToolButton):
         super().__init__()
         self.custom = None
         self.setObjectName("periodButton")
+        self.setProperty("themeIcon", "calendar")
         self.setIcon(icon("calendar", DARK))
         if not icon_only:
             self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)

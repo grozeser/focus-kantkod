@@ -15,7 +15,7 @@ from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDateEdit, QDialogButtonBox, QFileDialog
+from PySide6.QtWidgets import QApplication, QDateEdit, QDialog, QDialogButtonBox, QFileDialog, QPushButton
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
@@ -73,6 +73,41 @@ class DesktopTests(unittest.TestCase):
         self.directory = TemporaryDirectory(prefix="фокус-контроль-")
         self.addCleanup(self.directory.cleanup)
         self.demo = DemoApi(self.directory.name)
+
+    def test_incident_photo_opens_zoom_and_theme_is_persisted(self):
+        profile = Path(self.directory.name)
+        window = FocusWindow(self.demo, "", demo=True, profile=profile)
+        self.addCleanup(window.close)
+        window.show()
+        for theme in ("light", "dark", "brand", "dark"):
+            window.settings_panel.theme.setCurrentIndex(window.settings_panel.theme.findData(theme))
+            self.assertEqual(window.centralWidget().theme, theme)
+        reopened = FocusWindow(self.demo, "", demo=True, profile=profile)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.centralWidget().theme, "dark")
+        self.assertFalse(any("Тестовый ящик" in b.text() for b in window.mailbox.findChildren(QPushButton)))
+
+        preview = FramePreview(click_to_open=True)
+        self.addCleanup(preview.close)
+        preview.resize(560, 420)
+        preview.show()
+        pixmap = QPixmap(640, 480)
+        pixmap.fill(Qt.GlobalColor.gray)
+        preview.show_image(pixmap)
+        observed = []
+
+        def zoom_and_close():
+            dialog = preview.findChild(QDialog)
+            if dialog is not None:
+                viewer = dialog.findChild(FramePreview)
+                before = viewer.transform().m11()
+                next(button for button in dialog.findChildren(QPushButton) if button.text() == "+").click()
+                observed.append(viewer.transform().m11() > before)
+                dialog.accept()
+
+        QTimer.singleShot(100, zoom_and_close)
+        QTest.mouseClick(preview.viewport(), Qt.MouseButton.LeftButton, pos=preview.viewport().rect().center())
+        self.assertEqual(observed, [True])
 
     def test_api_never_uses_a_proxy_for_local_credentials(self):
         api = RemoteApi("http://127.0.0.1:8765", "test-token")

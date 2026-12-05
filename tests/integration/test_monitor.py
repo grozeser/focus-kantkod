@@ -141,10 +141,10 @@ def test_backlog_discards_only_older_automatic_jobs(tmp_path, payload, monkeypat
     async def frame(_self, _source, output):
         output.write_bytes(source_file.read_bytes())
 
-    async def slow(self, *args):
+    async def slow(self, *args, **kwargs):
         analyzing.set()
         await asyncio.to_thread(released.wait, 10)
-        return await original(self, *args)
+        return await original(self, *args, **kwargs)
 
     monkeypatch.setattr(RtspDecoder, "read", frame)
     monkeypatch.setattr(Runtime, "analyze", slow)

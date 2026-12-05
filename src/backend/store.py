@@ -61,6 +61,10 @@ CREATE TABLE IF NOT EXISTS incident_attachment (
     kind TEXT NOT NULL CHECK(kind IN ('after', 'related')),
     UNIQUE(incident_id, frame_id, kind)
 );
+CREATE TABLE IF NOT EXISTS flood_report (
+    incident_id TEXT PRIMARY KEY REFERENCES incident(id),
+    frame_id TEXT NOT NULL REFERENCES frame(id)
+);
 CREATE TABLE IF NOT EXISTS dispatch_ticket (
     incident_id TEXT PRIMARY KEY REFERENCES incident(id),
     processed_at TEXT, completed_at TEXT, control_job TEXT, control_capture TEXT, note TEXT
@@ -69,6 +73,13 @@ CREATE TABLE IF NOT EXISTS dispatch_mail (
     id TEXT PRIMARY KEY, incident_id TEXT NOT NULL REFERENCES dispatch_ticket(incident_id),
     service TEXT NOT NULL, task TEXT NOT NULL, minutes INTEGER, recipient TEXT NOT NULL,
     place TEXT, rule TEXT, sent_at TEXT, retry_at TEXT
+);
+CREATE TABLE IF NOT EXISTS dispatch_photo (
+    mail_id TEXT NOT NULL REFERENCES dispatch_mail(id),
+    kind TEXT NOT NULL CHECK(kind IN ('deadline', 'finished')),
+    frame_id TEXT REFERENCES frame(id),
+    retry_at TEXT,
+    PRIMARY KEY (mail_id, kind)
 );
 """
 
@@ -660,6 +671,9 @@ class Store:
                        f.evidence, f.bbox, f.observed_at, frame.storage_name, frame.id AS photo_id,
                        (SELECT a.frame_id FROM incident_attachment a WHERE a.incident_id=i.id
                         AND a.kind='after' ORDER BY a.id DESC LIMIT 1) AS after_frame_id,
+                       (SELECT frame_id FROM dispatch_photo WHERE mail_id=m.id AND kind='deadline') AS deadline_frame_id,
+                       (SELECT frame_id FROM dispatch_photo WHERE mail_id=m.id AND kind='finished') AS finished_frame_id,
+                       (SELECT frame_id FROM flood_report WHERE incident_id=i.id) AS flood_frame_id,
                        (SELECT r.received_at FROM dispatch_reply r WHERE r.mail_id=m.id ORDER BY r.id DESC LIMIT 1) AS last_reply,
                        (SELECT r.action FROM dispatch_reply r WHERE r.mail_id=m.id ORDER BY r.id DESC LIMIT 1) AS last_action
                 FROM dispatch_ticket t JOIN incident i ON i.id=t.incident_id
@@ -810,6 +824,58 @@ class Store:
             self._event(db, incident_id, action, "", previous)
             return self._detail(db, incident_id)
 
+    def has_open_flood(self, camera_id):
+        with self.connect() as db:
+            return db.execute("""SELECT 1 FROM incident WHERE camera_id=? AND class_id='flooding'
+                                 AND status NOT IN ('closed', 'rejected') LIMIT 1""", (camera_id,)).fetchone() is not None
+
+    def due_demo_flood_cameras(self, seconds):
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat(timespec="microseconds")
+        with self.connect() as db:
+            return [row[0] for row in db.execute(
+                """SELECT DISTINCT i.camera_id FROM incident i JOIN finding f ON f.id=i.evidence_finding_id
+                   LEFT JOIN flood_report r ON r.incident_id=i.id
+                   LEFT JOIN frame report ON report.id=r.frame_id
+                   WHERE i.camera_id IS NOT NULL AND i.class_id='flooding'
+                     AND i.status NOT IN ('closed', 'rejected') AND coalesce(report.captured_at, f.observed_at)<=?""",
+                (cutoff,),
+            )]
+
+    def record_flood_report(self, camera_id, frame_id):
+        with self.connect(write=True) as db:
+            db.execute("""INSERT INTO flood_report(incident_id, frame_id)
+                          SELECT i.id, ? FROM incident i JOIN finding f ON f.id=i.evidence_finding_id
+                          WHERE i.camera_id=? AND i.class_id='flooding'
+                          AND i.status NOT IN ('closed', 'rejected') AND f.frame_id<>?
+                          ON CONFLICT(incident_id) DO UPDATE SET frame_id=excluded.frame_id""",
+                       (frame_id, camera_id, frame_id))
+
+    def due_dispatch_photos(self):
+        with self.connect() as db:
+            now = utc_now()
+            return db.execute("""WITH due AS (
+                SELECT m.id, i.camera_id, i.class_id, 'deadline' AS kind
+                FROM dispatch_mail m JOIN incident i ON i.id=m.incident_id
+                WHERE m.sent_at IS NOT NULL AND m.minutes IS NOT NULL
+                  AND m.replaced_at IS NULL
+                  AND julianday(coalesce(m.finished_at, ?)) >= julianday(m.sent_at) + m.minutes / 1440.0
+                UNION ALL
+                SELECT m.id, i.camera_id, i.class_id, 'finished' AS kind
+                FROM dispatch_mail m JOIN incident i ON i.id=m.incident_id
+                WHERE m.finished_at IS NOT NULL AND m.replaced_at IS NULL
+            )
+            SELECT d.* FROM due d LEFT JOIN dispatch_photo p ON p.mail_id=d.id AND p.kind=d.kind
+            WHERE (p.mail_id IS NULL OR (p.frame_id IS NULL AND p.retry_at<=?))
+            ORDER BY d.kind, d.id LIMIT 40""", (now, now)).fetchall()
+
+    def save_dispatch_photo(self, mail_id, kind, frame_id):
+        retry_at = None if frame_id else (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+        with self.connect(write=True) as db:
+            db.execute("""INSERT INTO dispatch_photo VALUES (?, ?, ?, ?)
+                          ON CONFLICT(mail_id, kind) DO UPDATE SET frame_id=excluded.frame_id,
+                          retry_at=excluded.retry_at WHERE dispatch_photo.frame_id IS NULL""",
+                       (mail_id, kind, frame_id, retry_at))
+
     def control_tickets(self, recheck_seconds=None):
         with self.connect() as db:
             cutoff = ((datetime.now(timezone.utc) - timedelta(seconds=recheck_seconds)).isoformat(timespec="microseconds")
@@ -820,7 +886,7 @@ class Store:
                                  OR t.control_capture IS NOT NULL OR t.control_due<=?
                                  OR (t.control_due IS NULL AND t.completed_at IS NULL
                                      AND i.status NOT IN ('closed', 'rejected') AND i.camera_id IS NOT NULL
-                                     AND i.class_id NOT IN ('fire_smoke', 'hanging_wire', 'possible_serious_injury')
+                                     AND i.class_id NOT IN ('fire_smoke', 'hanging_wire', 'possible_serious_injury', 'flooding')
                                      AND EXISTS (SELECT 1 FROM dispatch_mail m WHERE m.incident_id=i.id
                                                  AND m.replaced_at IS NULL)
                                      AND NOT EXISTS (SELECT 1 FROM dispatch_mail m WHERE m.incident_id=i.id

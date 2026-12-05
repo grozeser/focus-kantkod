@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -205,6 +205,42 @@ def test_mailbox_tracks_only_operator_exceptions_and_service_replies(tmp_path, p
         assert closed["sent_at"] == initial and closed["after_frame_id"]
 
 
+def test_flood_report_and_dispatch_photos_are_separate(tmp_path, payload, monkeypatch):
+    profile = tmp_path / "weather-mail"
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
+    app = create_app(profile, payload, "integration-token", mock=True, direct_mail=True)
+
+    def wait_mail(api, predicate):
+        for _ in range(120):
+            rows = api.get(API + "/mail").json()
+            if rows and predicate(rows[0]):
+                return rows[0]
+            time.sleep(0.05)
+        pytest.fail(rows)
+
+    with TestClient(app, headers=HEADERS) as api:
+        original = upload(api, payload, "02-flooding")
+        assert wait_job(api, submit(api, original))["status"] == "done"
+        row = wait_mail(api, lambda item: item["sent_at"] and item["flood_frame_id"])
+        assert row["flood_frame_id"] != original
+        with Store(profile).connect(write=True) as db:
+            expired = (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat()
+            db.execute("UPDATE dispatch_mail SET sent_at=?, processed_at=? WHERE id=?", (expired, expired, row["id"]))
+        row = wait_mail(api, lambda item: item["deadline_frame_id"])
+        assert row["issue"] == "Истёк контрольный срок" and not row["completed_at"]
+        reply = api.post(API + f'/mail/{row["id"]}/reply', json={
+            "action": "done", "text": "Воду откачали.",
+        })
+        assert reply.is_success
+        row = wait_mail(api, lambda item: item["finished_frame_id"] and item["completed_at"])
+        keys = ("photo_id", "flood_frame_id", "deadline_frame_id", "finished_frame_id", "after_frame_id")
+        assert len({row[key] for key in keys}) == len(keys)
+        for key in keys:
+            image = api.get(API + f'/frames/{row[key]}/image')
+            assert image.is_success
+        assert api.get(API + "/mail", headers={"Authorization": "Bearer wrong"}).status_code == 401
+
+
 def test_dispatch_accepts_visible_evidence_next_to_an_unreadable_zone(tmp_path, payload, monkeypatch):
     async def frame_with_partial_visibility(*_args, **_kwargs):
         return VisionResult.model_validate({
@@ -348,12 +384,21 @@ def test_mock_fixture_results(tmp_path, payload, name, expected):
             assert api.get(API + "/incidents").json()[0]["location"] is None
 
 
-def test_conditional_demo_storm_and_visibility(tmp_path, payload):
+def test_conditional_demo_storm_and_visibility(tmp_path, payload, monkeypatch):
+    from src.backend.check_plan import AnalysisPlanner
+
+    plan = AnalysisPlanner.plan
+    def winter_plan(self, *args, **kwargs):
+        return plan(self, *args, now=datetime.fromisoformat(CAPTURE), **kwargs)
+
+    monkeypatch.setattr(AnalysisPlanner, "plan", winter_plan)
+
     def analyze(api, case, camera):
         frame = upload(api, payload, case, camera=camera)
         return wait_job(api, submit(api, frame))["result"]
 
     with client(tmp_path / "profile", payload) as api:
+        assert analyze(api, "15-road-ice", "demo-calm")["findings"][0]["class_id"] == "road_ice"
         calm = analyze(api, "14-fallen-tree", "demo-calm")
         assert not calm["findings"]
         storm = analyze(api, "14-fallen-tree", "demo-storm")
@@ -362,7 +407,7 @@ def test_conditional_demo_storm_and_visibility(tmp_path, payload):
         assert cameras["demo-storm"]["weather_status"] == "demo_storm"
         assert cameras["demo-storm"]["active_checks"]["fallen_tree"] == "wind_window"
         assert "fallen_tree" not in cameras["demo-calm"]["active_checks"]
-        assert analyze(api, "15-road-ice", "demo-storm")["findings"][0]["class_id"] == "road_ice"
+        assert not analyze(api, "15-road-ice", "demo-storm")["findings"]
         assert not analyze(api, "15-road-ice", "demo-calm")["findings"]
         assert not analyze(api, "17-night-container", "demo-calm")["findings"]
         blurry = analyze(api, "16-blurred-container", "demo-calm")
@@ -465,7 +510,7 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
                 window.mailbox.search.setText("Возможный гололёд")
                 wait_for(lambda: window.mailbox.list.count() == 1 and "Наледь на одной полосе" in window.mailbox.body.toPlainText())
                 assert "С отправки " in window.mailbox.clock.text()
-                assert window.mailbox.photos.findText("Кадр после работ") >= 0
+                assert window.mailbox.photos.findText("Кадр после проверки устранения") >= 0
                 window.mailbox.folder.setCurrentIndex(window.mailbox.folder.findData("attention"))
                 assert window.mailbox.list.count() == 0
             finally:

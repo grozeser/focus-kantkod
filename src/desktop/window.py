@@ -25,7 +25,7 @@ from .mailbox import Mailbox
 from .report import HotspotReport, PeriodButton, fill_options, in_period
 from .monitoring import Monitoring
 from .settings import SettingsPanel
-from .theme import BRAND, DARK, LIGHT, STYLE, WORDMARK, FocusBackdrop, icon, load_font
+from .theme import BRAND, DARK, LIGHT, WORDMARK, FocusBackdrop, icon, load_font, theme_style
 
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -92,7 +92,7 @@ class QueueFilter(QComboBox):
 
 
 class FramePreview(QGraphicsView):
-    def __init__(self, *, show_labels=True):
+    def __init__(self, *, show_labels=True, click_to_open=False):
         scene = QGraphicsScene()
         super().__init__(scene)
         scene.setParent(self)
@@ -104,12 +104,27 @@ class FramePreview(QGraphicsView):
         self.size_in_pixels = None
         self.original = None
         self.show_labels = show_labels
+        self.click_to_open = click_to_open
+        if click_to_open:
+            self.setDragMode(self.DragMode.NoDrag)
+            self.setToolTip("Нажмите на фото, чтобы открыть его крупно")
+
+    def mouseReleaseEvent(self, event):
+        if (self.click_to_open and event.button() == Qt.MouseButton.LeftButton
+                and self.size_in_pixels is not None
+                and self.size_in_pixels.contains(self.mapToScene(event.position().toPoint()))):
+            self.open_original()
+            return
+        super().mouseReleaseEvent(event)
 
     def show_image(self, pixmap=None, findings=()):
         scene = self.scene()
         scene.clear()
         self.size_in_pixels = None
         self.original = pixmap
+        self.findings = findings
+        if self.click_to_open:
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if pixmap else Qt.CursorShape.ArrowCursor)
         if pixmap is None or pixmap.isNull():
             return
         scene.addPixmap(pixmap)
@@ -146,8 +161,11 @@ class FramePreview(QGraphicsView):
             self.fitInView(self.size_in_pixels, Qt.AspectRatioMode.KeepAspectRatio)
 
     def enlarge(self):
-        if self.size_in_pixels is not None and self.transform().m11() < 7:
-            self.scale(1.25, 1.25)
+        self.zoom(1.25)
+
+    def zoom(self, factor):
+        if self.size_in_pixels is not None and 0.01 <= self.transform().m11() * factor <= 16:
+            self.scale(factor, factor)
 
     def open_original(self):
         if self.original is None or self.original.isNull():
@@ -156,12 +174,17 @@ class FramePreview(QGraphicsView):
         dialog.setWindowTitle("Оригинал кадра")
         dialog.resize(1080, 720)
         layout = QVBoxLayout(dialog)
-        preview = FramePreview()
+        preview = FramePreview(show_labels=self.show_labels)
         layout.addWidget(preview, 1)
-        preview.show_image(self.original)
-        zoom = QPushButton("Увеличить")
-        zoom.clicked.connect(preview.enlarge)
-        layout.addWidget(zoom)
+        preview.show_image(self.original, self.findings)
+        controls = QHBoxLayout()
+        for caption, action in (("−", lambda: preview.zoom(0.8)), ("По размеру окна", preview.fit_frame),
+                                ("+", preview.enlarge), ("Закрыть", dialog.accept)):
+            button = QPushButton(caption)
+            button.setAccessibleName({"−": "Уменьшить фото", "+": "Увеличить фото"}.get(caption, caption))
+            button.clicked.connect(action)
+            controls.addWidget(button)
+        layout.addLayout(controls)
         dialog.exec()
 
     def resizeEvent(self, event):
@@ -170,8 +193,7 @@ class FramePreview(QGraphicsView):
 
     def wheelEvent(self, event):
         factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
-        if self.size_in_pixels is not None and 0.06 <= self.transform().m11() * factor <= 8:
-            self.scale(factor, factor)
+        self.zoom(factor)
         event.accept()
 
 
@@ -182,7 +204,6 @@ class FocusWindow(QMainWindow):
         self.demo = demo
         self.mail_demo = mail_demo
         self.demo_directory = None
-        self.test_inbox = profile / "test-inbox" if profile else None
         self.incidents = {}
         self.cameras = {}
         self.current_id = None
@@ -202,9 +223,10 @@ class FocusWindow(QMainWindow):
         self.setWindowIcon(QIcon(str(BRAND)))
         self.resize(1400, 800)
         self.setMinimumSize(900, 600)
-        self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.build(profile)
+        self.apply_theme(self.settings_panel.theme.currentData())
+        self.settings_panel.theme_changed.connect(self.apply_theme)
         self.detail_timer = QTimer(self)
         self.detail_timer.setInterval(1000)
         self.detail_timer.timeout.connect(self.update_incident_clocks)
@@ -220,6 +242,20 @@ class FocusWindow(QMainWindow):
             self.queue_timer.timeout.connect(self.refresh_monitor)
         self.queue_timer.start(self.settings_panel.refresh.value() * 1000)
         self.settings_panel.refresh_changed.connect(self.set_refresh_interval)
+
+    def apply_theme(self, theme):
+        self.centralWidget().theme = theme
+        self.setStyleSheet(theme_style(theme))
+        self.centralWidget().update()
+        for button in self.findChildren(QToolButton) + self.findChildren(QPushButton):
+            if glyph := button.property("themeIcon"):
+                button.setIcon(icon(glyph, LIGHT if theme == "dark" else DARK))
+        for button in self.navigation.buttons():
+            self.update_navigation_icon(button, button.isChecked())
+
+    def update_navigation_icon(self, button, checked):
+        theme = self.centralWidget().theme if self.centralWidget() is not None else "brand"
+        button.setIcon(icon(button.property("glyph"), DARK if checked or theme == "light" else LIGHT))
 
     def build(self, profile):
         content = FocusBackdrop()
@@ -264,7 +300,7 @@ class FocusWindow(QMainWindow):
         self.tabs.addTab(self.build_queue(), "Инциденты")
         self.import_panel = self.build_import()
         self.tabs.addTab(self.import_panel, "Кадры")
-        self.mailbox = Mailbox(self.api, FramePreview(), self.decode_image, self.select_incident, self.test_inbox,
+        self.mailbox = Mailbox(self.api, FramePreview(click_to_open=True), self.decode_image, self.select_incident,
                                demo=self.mail_demo)
         self.tabs.addTab(self.mailbox, "Почта")
         self.report = HotspotReport()
@@ -324,12 +360,12 @@ class FocusWindow(QMainWindow):
             button.setAccessibleName(name)
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             button.setIconSize(QSize(22, 22))
+            button.setProperty("glyph", glyph)
             button.setIcon(icon(glyph))
             button.setCheckable(True)
             button.setMinimumHeight(68)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            button.toggled.connect(lambda checked, control=button, name=glyph: control.setIcon(
-                icon(name, DARK if checked else LIGHT)))
+            button.toggled.connect(lambda checked, item=button: self.update_navigation_icon(item, checked))
             self.navigation.addButton(button, index)
             layout.addWidget(button)
         layout.addStretch()
@@ -405,7 +441,7 @@ class FocusWindow(QMainWindow):
         self.queue.currentItemChanged.connect(self.open_incident)
         left_layout.addWidget(self.queue, 1)
         reload_button = QPushButton("Обновить", objectName="primary")
-        reload_button.setIcon(icon("refresh-cw", DARK))
+        reload_button.setProperty("themeIcon", "refresh-cw")
         reload_button.clicked.connect(self.refresh_data)
         self.queue_period = PeriodButton("month", icon_only=True)
         self.queue_period.changed.connect(self.render_incidents)
@@ -435,7 +471,7 @@ class FocusWindow(QMainWindow):
         meta_actions.addWidget(self.incident_clock_label, 1)
         meta_actions.addWidget(self.confirm_incident)
         right_layout.addLayout(meta_actions)
-        self.detail_preview = FramePreview(show_labels=False)
+        self.detail_preview = FramePreview(show_labels=False, click_to_open=True)
         self.detail_preview.setMinimumHeight(82)
         right_layout.addWidget(self.detail_preview, 2)
         self.detail_preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

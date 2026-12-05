@@ -117,11 +117,13 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
                 scope = store.control_classes(demo_control)
                 result = await runtime.analyze(image_path, zones, width, height, agents=scope)
                 finish(frame, result, checked=scope)
-            elif camera is not None and (camera.conditional_checks or camera.scheduled_agents):
+            elif camera is not None and (frame["automatic"] or camera.conditional_checks or camera.scheduled_agents):
                 manual = not frame["automatic"] and (not runtime.mock or not camera.conditional_checks
                                                      or frame["received_at"] is not None)
+                flood_open = store.has_open_flood(camera.id)
                 plan = await asyncio.to_thread(
                     planner.plan, image_path, camera, zones, manual=manual, captured=captured,
+                    flood_open=flood_open,
                 )
                 if any(plan.scopes.values()):
                     previous = (store.previous_camera_image(frame, captured)
@@ -139,6 +141,8 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
                     # A clean result can close a case only when all visible zones checked its class.
                     finish(frame, result, checked=set.intersection(*(set(scope) for scope in plan.scopes.values())))
                     planner.completed(camera, plan)
+                    if flood_open and any("flooding" in scope for scope in plan.scopes.values()):
+                        store.record_flood_report(camera.id, frame["id"])
                 else:
                     finish(frame, VisionResult(
                         frame_status="insufficient_view" if plan.warnings else "skipped",

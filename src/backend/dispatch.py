@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from src.desktop.domain import CLASSES, priority, recommended_service
 
+from .check_policy import FLOOD_REPORT_SECONDS
 from .models import EMERGENCY_CLASSES, utc_now
 from .store import StoreError
 
@@ -44,6 +45,7 @@ class Dispatch:
     def __init__(self, store, payload, mock):
         self.store, self.payload, self.mock = store, payload, mock
         self.recheck_seconds = max(30, int(os.environ.get("FOCUS_RECHECK_SECONDS", "1800")))
+        self.photo_requests = {}
         self.inbox = store.root / "test-inbox"
         self.host = os.environ.get("FOCUS_SMTP_HOST", "").strip()
         self.security = os.environ.get("FOCUS_SMTP_SECURITY", "ssl")
@@ -144,6 +146,8 @@ class Dispatch:
             "can_route": issue in {"Уточнить службу", "Служба вернула заявку", "Ошибка доставки"},
             "can_reply": bool(sent and not (row["completed_at"] or row["replaced_at"] or row["finished_at"])),
             "photo_id": row["photo_id"], "after_frame_id": row["after_frame_id"],
+            "deadline_frame_id": row["deadline_frame_id"], "finished_frame_id": row["finished_frame_id"],
+            "flood_frame_id": row["flood_frame_id"],
             "bbox": json.loads(row["bbox"]), "evidence": row["evidence"], "reminder_at": row["reminder_at"],
             "location": json.loads(row["location"]) if row["location"] else None, "note": row["note"],
         }
@@ -249,9 +253,50 @@ class Dispatch:
                     self.store.reminder_result(row["id"], failed=True)
                 else:
                     self.store.reminder_result(row["id"])
+            self.capture_dispatch_photos(monitor)
+            if self.mock:
+                self.demo_flood_reports(monitor)
             for ticket in self.store.control_tickets(None if self.mock else self.recheck_seconds):
                 self.check_result(ticket, monitor)
             await asyncio.sleep(0.35)
+
+    def demo_flood_reports(self, monitor):
+        source = self.payload / "demo" / "03-flooding-repeat.png"
+        if not source.is_file():
+            return
+        for camera_id in self.store.due_demo_flood_cameras(FLOOD_REPORT_SECONDS):
+            if camera_id in monitor.sources:
+                continue
+            frame_id = self.store.put_frame(source, ".png", source.name, camera_id, utc_now(),
+                                            128, 88, preserve_source=True)
+            self.store.record_flood_report(camera_id, frame_id)
+
+    def capture_dispatch_photos(self, monitor):
+        for row in self.store.due_dispatch_photos():
+            key = row["id"], row["kind"]
+            try:
+                if self.mock and row["camera_id"] not in monitor.sources:
+                    names = {"flooding": "02-flooding", "fallen_tree": "14-fallen-tree",
+                             "road_ice": "15-road-ice", "hanging_wire": "21-hanging-wire"}
+                    name = "07-clear" if row["kind"] == "finished" else names.get(row["class_id"])
+                    source = self.payload / "demo" / f"{name}.png"
+                    if not source.is_file():
+                        self.store.save_dispatch_photo(*key, None)
+                        continue
+                    frame_id = self.store.put_frame(source, ".png", source.name, row["camera_id"], utc_now(),
+                                                    128, 88, preserve_source=True)
+                elif key not in self.photo_requests:
+                    self.photo_requests[key] = monitor.request(row["camera_id"])
+                    continue
+                else:
+                    status = monitor.request_status(self.photo_requests[key])
+                    if status["status"] in ("queued", "running"):
+                        continue
+                    frame_id = status.get("frame_id")
+            except (StoreError, OSError):
+                frame_id = None
+            self.photo_requests.pop(key, None)
+            self.store.save_dispatch_photo(*key, frame_id)
 
     def demo_control(self, incident):
         kind = incident["class_id"]
