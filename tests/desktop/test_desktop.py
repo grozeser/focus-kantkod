@@ -10,9 +10,10 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from PySide6.QtCore import QDate, QEventLoop, QPoint, QTimer
+from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtNetwork import QNetworkProxy
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDateEdit, QDialogButtonBox, QFileDialog, QPushButton
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -123,6 +124,41 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.navigation.checkedId(), map_index)
         window.open_settings()
         self.assertEqual(window.navigation.checkedId(), window.tabs.indexOf(window.settings_panel))
+
+    def test_type_filter_click_opens_all_catalog_entries_without_a_category(self):
+        window = FocusWindow(self.demo, "", demo=True)
+        self.addCleanup(window.close)
+        window.show()
+        self.assertEqual(window.filter_group.currentData(), "")
+        self.assertEqual(window.filter_class.count(), 46)
+        QTest.mouseClick(window.filter_class, Qt.MouseButton.LeftButton)
+        self.assertTrue(window.filter_class.view().isVisible())
+        self.assertGreater(window.filter_class.view().verticalScrollBar().maximum(), 0)
+        window.filter_class.hidePopup()
+        window.filter_class.setCurrentIndex(window.filter_class.findData("storm_02"))
+        self.assertEqual(window.filter_class.currentText(), "Дерево упало на тротуар или велодорожку")
+        window.filter_group.setCurrentIndex(window.filter_group.findData("storm"))
+        self.assertEqual(window.filter_class.count(), 16)
+        self.assertEqual(window.filter_class.currentData(), "storm_02")
+        window.filter_group.setCurrentIndex(window.filter_group.findData("ice"))
+        self.assertEqual(window.filter_class.count(), 16)
+        self.assertEqual(window.filter_class.currentData(), "")
+
+    def test_pending_badge_pulses_and_leaves_the_caption_visible(self):
+        window = FocusWindow(self.demo, "", demo=True)
+        self.addCleanup(window.close)
+        window.show()
+        window.show_pending_indicator(True)
+        self.assertTrue(window.pending_pulse.isActive())
+        self.assertTrue(window.pending_indicator.isVisible())
+        self.assertTrue(window.pending_caption.isVisible())
+        window.pulse_pending_indicator()
+        self.assertTrue(window.pending_indicator.property("pulse"))
+        window.pulse_pending_indicator()
+        self.assertFalse(window.pending_indicator.property("pulse"))
+        window.show_pending_indicator(False)
+        self.assertFalse(window.pending_pulse.isActive())
+        self.assertTrue(window.pending_caption.isHidden())
 
     def test_queue_status_changes_at_deadline_and_after_completion(self):
         now = datetime.fromisoformat("2026-12-05T10:00:00+02:00")

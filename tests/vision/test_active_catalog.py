@@ -1,13 +1,15 @@
 import asyncio
 import json
+import re
 from collections import Counter
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
 
 from src.backend.runtime import Runtime
 from src.vision import adapter
-from src.vision.catalog import ACTIVE_FAMILIES, SCENARIOS, available_scenarios
+from src.vision.catalog import ACTIVE_FAMILIES, SCENARIOS, available_scenarios, incident_scenario
 
 
 def test_catalog_is_complete_and_requires_context():
@@ -17,6 +19,14 @@ def test_catalog_is_complete_and_requires_context():
     assert set(SCENARIOS) == set(available_scenarios(ACTIVE_FAMILIES, zone="slope", frost=True, sequence=True))
     assert "ice_15" in available_scenarios({"road_ice"}, frost=True)
     assert "ice_14" not in available_scenarios({"road_ice"}, sequence=True)
+
+
+def test_catalog_labels_match_the_agreed_list_and_keep_existing_titles_readable():
+    source = Path(__file__).resolve().parents[2] / "docs/camera-scenarios.md"
+    titles = re.findall(r"^\d+\. \*\*(.*?)\.\*\*", source.read_text(encoding="utf-8"), re.MULTILINE)
+    assert titles == [item.title for item in SCENARIOS.values()]
+    assert incident_scenario("flooding", "Затоплен пандус или съезд. Данные до обновления.") == "water_09"
+    assert incident_scenario("fallen_tree", "Дерево или ветка перекрыли дорогу. Первый кадр.") == "storm_01"
 
 
 def test_engine_request_only_advertises_the_selected_catalog():

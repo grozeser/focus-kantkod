@@ -7,7 +7,7 @@ from urllib.parse import quote
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMainWindow, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTabBar, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
@@ -72,6 +72,8 @@ class QueueFilter(QComboBox):
 
     def showPopup(self):
         self.engaged.emit()
+        width = max((self.fontMetrics().horizontalAdvance(self.itemText(i)) for i in range(self.count())), default=0)
+        self.view().setMinimumWidth(min(max(self.width(), width + 32), self.screen().availableGeometry().width()))
         super().showPopup()
 
     def mousePressEvent(self, event):
@@ -227,32 +229,37 @@ class FocusWindow(QMainWindow):
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(12)
         header = QWidget(objectName="header")
-        header_layout = QHBoxLayout(header)
+        header_layout = QGridLayout(header)
         header_layout.setContentsMargins(20, 10, 22, 10)
+        header_layout.setColumnMinimumWidth(1, 24)
+        header_layout.setColumnStretch(2, 1)
+        header_layout.setColumnStretch(3, 1)
+        header_layout.setVerticalSpacing(2)
         brand = QLabel()
         brand.setAccessibleName("Фокус")
         logo = QPixmap(str(WORDMARK)).scaled(94, 46, Qt.AspectRatioMode.KeepAspectRatio,
                                             Qt.TransformationMode.SmoothTransformation)
         brand.setPixmap(logo)
-        header_layout.addWidget(brand)
-        header_layout.addSpacing(24)
-        header_layout.addWidget(text_label("Рабочее место оператора · Калининград", "branding"), 1)
+        header_layout.addWidget(brand, 0, 0, 2, 1, Qt.AlignmentFlag.AlignVCenter)
+        branding = text_label("Рабочее место оператора · Калининград", "branding")
+        header_layout.addWidget(branding, 0, 2)
         self.health = text_label("Подключаемся…", "health")
         self.health.setMaximumWidth(420)
         self.health.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        header_layout.addWidget(self.health, 1)
-        self.pending_indicator = QWidget()
-        self.pending_indicator.setMinimumWidth(144)
-        pending_layout = QVBoxLayout(self.pending_indicator)
-        pending_layout.setContentsMargins(6, 0, 0, 0)
-        pending_layout.setSpacing(1)
-        indicator = QPushButton("!", objectName="pendingIndicator")
-        indicator.setAccessibleName("Показать заявки, ожидающие подтверждения")
-        indicator.clicked.connect(self.show_pending)
-        pending_layout.addWidget(indicator, alignment=Qt.AlignmentFlag.AlignHCenter)
-        pending_layout.addWidget(text_label("Есть заявки, ожидающие подтверждения", "pendingNote"))
+        header_layout.addWidget(self.health, 0, 3)
+        self.pending_indicator = QPushButton("!", objectName="pendingIndicator")
+        self.pending_indicator.setAccessibleName("Показать заявки, ожидающие подтверждения")
+        self.pending_indicator.clicked.connect(self.show_pending)
+        self.pending_caption = text_label("Есть заявки, ожидающие подтверждения", "pendingNote")
+        self.pending_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.pending_caption.setFixedWidth(152)
+        self.pending_pulse = QTimer(self)
+        self.pending_pulse.setInterval(800)
+        self.pending_pulse.timeout.connect(self.pulse_pending_indicator)
         self.pending_indicator.hide()
-        header_layout.addWidget(self.pending_indicator)
+        self.pending_caption.hide()
+        header_layout.addWidget(self.pending_indicator, 0, 4, Qt.AlignmentFlag.AlignCenter)
+        header_layout.addWidget(self.pending_caption, 1, 4, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(header)
         self.tabs = QTabWidget()
         self.tabs.tabBar().hide()
@@ -384,12 +391,13 @@ class FocusWindow(QMainWindow):
         self.featured_filter = None
         for box, label, values in [
             (self.filter_group, "Все категории", {key: value for key, value in CATEGORIES.items() if key != "other"}),
-            (self.filter_class, "Все типы", {}),
+            (self.filter_class, "Все типы", {key: item.title for key, item in SCENARIOS.items()}),
             (self.filter_status, "Все статусы", QUEUE_STATUSES),
         ]:
             box.setObjectName("queueFilter")
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(15)
+            box.setMaxVisibleItems(12)
             box.setAccessibleName(label)
             box.addItem(label, "")
             for key, name in values.items():
@@ -398,8 +406,6 @@ class FocusWindow(QMainWindow):
             box.engaged.connect(lambda control=box: self.feature_filter(control))
             left_layout.addWidget(box)
         self.feature_filter(self.filter_group)
-        self.filter_class.setEnabled(False)
-        self.filter_class.setToolTip("Выберите категорию, чтобы увидеть её 15 типов")
         divider = QFrame(objectName="queueDivider")
         divider.setFixedHeight(2)
         left_layout.addSpacing(4)
@@ -572,7 +578,9 @@ class FocusWindow(QMainWindow):
         if error or not isinstance(result, list):
             self.notice.setText(error or "Список камер недоступен.")
             return
-        self.cameras = {str(camera["id"]): camera for camera in result if isinstance(camera, dict) and camera.get("id")}
+        cameras = {str(camera["id"]): camera for camera in result if isinstance(camera, dict) and camera.get("id")}
+        addresses_changed = self.cameras != cameras
+        self.cameras = cameras
         box = self.camera_choice
         selection = box.currentData()
         box.blockSignals(True)
@@ -582,6 +590,8 @@ class FocusWindow(QMainWindow):
             box.addItem(str(camera.get("name") or camera_id), camera_id)
         box.setCurrentIndex(max(0, box.findData(selection)))
         box.blockSignals(False)
+        if addresses_changed and self.incidents:
+            self.render_incidents()
         self.update_map()
         self.update_report()
 
@@ -627,6 +637,22 @@ class FocusWindow(QMainWindow):
         self.filter_status.setCurrentIndex(self.filter_status.findData("pending"))
         self.queue_period.set_period("all")
 
+    def pulse_pending_indicator(self):
+        button = self.pending_indicator
+        button.setProperty("pulse", not button.property("pulse"))
+        button.style().unpolish(button)
+        button.style().polish(button)
+        button.update()
+
+    def show_pending_indicator(self, pending):
+        self.pending_indicator.setVisible(pending)
+        self.pending_caption.setVisible(pending)
+        if pending:
+            if not self.pending_pulse.isActive():
+                self.pending_pulse.start()
+        else:
+            self.pending_pulse.stop()
+
     def incident_states(self):
         now = datetime.now(CITY_TIME)
         return {key: queue_status(row, now) for key, row in self.incidents.items() if category(row) != "other"}
@@ -657,16 +683,14 @@ class FocusWindow(QMainWindow):
         group = self.filter_group.currentData()
         choices = {
             key: scenario.title for key, scenario in SCENARIOS.items()
-            if group and CLASS_CATEGORIES.get(scenario.family) == group
+            if not group or CLASS_CATEGORIES.get(scenario.family) == group
         }
         fill_options(self.filter_class, "Все типы", choices, self.filter_class.currentData())
-        self.filter_class.setEnabled(bool(group))
-        self.filter_class.setToolTip("" if group else "Выберите категорию, чтобы увидеть её 15 типов")
         self.render_incidents()
 
     def render_incidents(self):
         self.queue_states = self.incident_states()
-        self.pending_indicator.setVisible("pending" in self.queue_states.values())
+        self.show_pending_indicator("pending" in self.queue_states.values())
         selected_type = self.filter_class.currentData()
         selected_group = self.filter_group.currentData()
         selected_status = self.filter_status.currentData()
