@@ -68,8 +68,13 @@ QLabel#heading { font-size: 17pt; font-weight: 700; }
 QLabel#queueHeading { font-size: 14pt; font-weight: 700; }
 QLabel#detailHeading { font-size: 24pt; font-weight: 700; padding: 6px 8px 2px; }
 QLabel#muted { color: #fae6e9; }
-QFrame#urgent { background: #8b2635; border: 1px solid #ffaea7; border-radius: 12px; }
-QLabel#urgentText { color: #fff0e9; font-weight: 700; }
+QPushButton#pendingIndicator {
+    background: #fff3f2; color: #8b2635; border-radius: 12px;
+    min-width: 26px; min-height: 23px; font-weight: 700; padding: 0;
+}
+QLabel#pendingNote { color: #fae6e9; font-size: 8pt; }
+QLabel#incidentStatus { font-weight: 600; color: #fff6f7; }
+QFrame#queueDivider { background: rgba(255, 232, 234, 96); border-radius: 1px; }
 QToolButton#navigation {
     background: rgba(255, 234, 237, 78); border: 1px solid rgba(255, 235, 235, 50);
     border-radius: 15px; padding: 8px 5px; font-size: 9pt; font-weight: 600;
@@ -117,14 +122,10 @@ QComboBox#queueFilter[featured="true"] { background: #f0d4da; color: #3d1826; pa
 QComboBox#queueFilter[featured="true"]::drop-down { width: 22px; }
 QComboBox#queueFilter[featured="true"]::down-arrow { image: url("@ARROW@"); width: 12px; height: 12px; }
 QComboBox#queueFilter:focus { border-color: #ffe4a5; }
-QPushButton#inProgress { background: transparent; border-color: transparent; color: #fff6f7; text-align: left; }
-QPushButton#inProgress:hover, QPushButton#inProgress:focus { background: #f0d4da; color: #3d1826; }
+QPushButton#galleryArrow { min-width: 23px; font-weight: 700; }
+QTabBar#photoGallery::tab { border-radius: 9px; padding: 5px 10px; }
 QListWidget#incidentQueue { background: transparent; border: 0; }
 QListWidget#incidentQueue:focus { border: 1px solid #ffe4a5; }
-QFrame#decisionPanel { background: #debec6; border-radius: 13px; }
-QLabel#decisionTitle { color: #462232; font-weight: 600; }
-QPlainTextEdit#decisionHistory { background: transparent; color: #3d1826; border: 1px solid transparent; }
-QPlainTextEdit#decisionHistory:focus { border-color: #a96a7b; }
 QScrollArea#navigationRail, QWidget#navigationViewport, QWidget#navigationContent {
     background: transparent; border: 0;
 }

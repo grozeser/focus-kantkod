@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from src.image_geometry import box_iou as iou
-from src.vision.catalog import ACTIVE_FAMILIES, SCENARIOS
+from src.vision.catalog import ACTIVE_FAMILIES, SCENARIOS, incident_scenario
 
 from .models import (
     EMERGENCY_CLASSES, SCHEMA_VERSION, Camera, IncidentPatch, ReviewPatch, Status, VisionResult,
@@ -164,6 +164,7 @@ class Store:
         self.frames = root / "frames"
         self.database = root / "focus.sqlite3"
         self.dispatch_route = None
+        self.require_confirmation = False
 
     @contextmanager
     def connect(self, *, write=False, timeout=5):
@@ -452,6 +453,8 @@ class Store:
                 previous = self._summary(db, incident_id)
                 db.execute("UPDATE incident SET status='confirmed', evidence_finding_id=? WHERE id=?",
                            (finding_id, incident_id))
+                if self.dispatch_route and self.require_confirmation:
+                    self._queue_dispatch(db, incident_id, item["camera_id"], change.class_id)
                 self._event(db, incident_id, "confirm", change.comment, previous)
             updated = db.execute(
                 """UPDATE review_item SET status='processed', incident_id=?, handled_at=?, comment=?
@@ -559,12 +562,21 @@ class Store:
         else:
             db.execute("INSERT INTO incident_finding VALUES (?, ?)", (incident_id, finding_id))
         self._event(db, incident_id, "split_in" if related else "created", "", None, related)
-        if self.dispatch_route and not related:
+        if self.dispatch_route and not related and not self.require_confirmation:
             self._select_evidence(db, incident_id)
-            db.execute("INSERT INTO dispatch_ticket(incident_id) VALUES (?)", (incident_id,))
-            for route in self.dispatch_route(camera_id, class_id):
-                self._insert_delivery(db, incident_id, route)
+            self._queue_dispatch(db, incident_id, camera_id, class_id)
         return incident_id
+
+    def _queue_dispatch(self, db, incident_id, camera_id, class_id):
+        db.execute("INSERT INTO dispatch_ticket(incident_id) VALUES (?)", (incident_id,))
+        related = db.execute(
+            """SELECT DISTINCT f.class_id FROM incident_finding l JOIN finding f ON f.id=l.finding_id
+               WHERE l.incident_id=? AND f.class_id<>? ORDER BY f.class_id""", (incident_id, class_id),
+        )
+        kinds = [class_id, *(row["class_id"] for row in related)]
+        routes = dict.fromkeys(route for kind in kinds for route in self.dispatch_route(camera_id, kind))
+        for route in routes:
+            self._insert_delivery(db, incident_id, route)
 
     @staticmethod
     def _insert_delivery(db, incident_id, route):
@@ -575,6 +587,10 @@ class Store:
     def _summaries(self, db, where, values):
         rows = db.execute(
             f"""SELECT i.*, min(f.observed_at) AS first_seen, max(f.observed_at) AS last_seen,
+                       (SELECT e.at FROM incident_event e WHERE e.incident_id=i.id
+                        AND e.action IN ('created', 'split_in') ORDER BY e.id LIMIT 1) AS registered_at,
+                       coalesce((SELECT saved.evidence FROM finding saved WHERE saved.id=i.evidence_finding_id),
+                                min(f.evidence)) AS scenario_evidence,
                        CASE WHEN i.status='closed' THEN (SELECT max(e.at) FROM incident_event e
                             WHERE e.incident_id=i.id AND e.action IN ('close', 'dispatch_complete'))
                        END AS closed_at,
@@ -584,6 +600,8 @@ class Store:
                 WHERE {where} GROUP BY i.id ORDER BY last_seen DESC, i.id""", values)
         items = [{**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
                  for row in rows]
+        for item in items:
+            item["scenario_id"] = incident_scenario(item["class_id"], item.pop("scenario_evidence"))
         if not items:
             return items
         tickets = {row["incident_id"]: row for row in db.execute(
@@ -612,7 +630,7 @@ class Store:
             deliveries.append({"id": row["id"], "service": row["service"], "task": row["task"], "sent_at": sent_at,
                                "deadline": deadline, "rule": row["rule"], "retrying": bool(row["retry_at"]),
                                "processed_at": row["processed_at"], "finished_at": row["finished_at"],
-                               "delivery_error": bool(row["delivery_error"])})
+                               "delivery_error": bool(row["delivery_error"]), "place": row["place"]})
         if not deliveries:
             phase = "unrouted"
         elif ticket["completed_at"]:
@@ -926,6 +944,8 @@ class Store:
                            (target, change.service, incident_id))
                 if change.action == "confirm":
                     self._select_evidence(db, incident_id)
+                    if self.dispatch_route and self.require_confirmation:
+                        self._queue_dispatch(db, incident_id, previous["camera_id"], previous["class_id"])
             elif change.action == "edit":
                 location = change.location.model_dump_json() if change.location else None
                 db.execute("""UPDATE incident SET class_id=coalesce(?, class_id),

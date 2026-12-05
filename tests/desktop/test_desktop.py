@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from desktop.api import RemoteApi
 from desktop.demo import DemoApi
-from desktop.domain import CITY_TIME, hotspot_rows, incident_clock, priority, same_observation
+from desktop.domain import CITY_TIME, hotspot_rows, incident_clock, priority, queue_status, same_observation
 from desktop.monitoring import Monitoring
 from desktop.window import FocusWindow, FramePreview, ROLE, display_time
 from desktop.yandex_map import ROOT, YandexMap
@@ -98,9 +98,14 @@ class DesktopTests(unittest.TestCase):
     def test_queue_features_only_one_filter_and_keeps_release_navigation(self):
         window = FocusWindow(self.demo, "", demo=False)
         self.addCleanup(window.close)
-        filters = (window.filter_group, window.filter_class, window.filter_status, window.filter_camera,
-                   window.filter_priority)
-        self.assertEqual(window.filter_priority.currentData(), "")
+        filters = (window.filter_group, window.filter_class, window.filter_status)
+        self.assertEqual(window.filter_group.count(), 4)
+        self.assertEqual(window.filter_status.count(), 6)
+        for index in range(1, window.filter_group.count()):
+            window.filter_group.setCurrentIndex(index)
+            self.assertEqual(window.filter_class.count(), 16)
+        self.assertFalse(hasattr(window, "filter_camera"))
+        self.assertFalse(hasattr(window, "filter_priority"))
         self.assertEqual([box for box in filters if box.property("featured")], [window.filter_group])
         for active in filters:
             active.engaged.emit()
@@ -111,6 +116,20 @@ class DesktopTests(unittest.TestCase):
         self.assertIs(window.tabs.currentWidget(), window.execution_report)
         window.open_settings()
         self.assertEqual(window.navigation.checkedId(), window.tabs.indexOf(window.settings_panel))
+
+    def test_queue_status_changes_at_deadline_and_after_completion(self):
+        now = datetime.fromisoformat("2026-12-05T10:00:00+02:00")
+        sent = "2026-12-05T09:00:00+02:00"
+        due = "2026-12-05T10:00:00+02:00"
+        self.assertEqual(queue_status({"status": "pending"}, now), "pending")
+        delivery = {"sent_at": sent, "deadline": due}
+        in_progress = {"status": "assigned", "dispatch": {"phase": "sent", "deliveries": [delivery]}}
+        self.assertEqual(queue_status(in_progress, now), "working")
+        later = datetime.fromisoformat("2026-12-05T10:00:01+02:00")
+        self.assertEqual(queue_status(in_progress, later), "overdue")
+        closed = {**in_progress, "status": "closed", "closed_at": due}
+        self.assertEqual(queue_status(closed, later), "completed")
+        self.assertEqual(queue_status({**closed, "closed_at": later.isoformat()}, later), "completed_late")
 
     def test_monitor_discards_frame_when_its_review_or_camera_is_no_longer_selected(self):
         api, decode = Mock(), Mock()
@@ -183,8 +202,7 @@ class DesktopTests(unittest.TestCase):
         window.show()
         self.assertTrue(window.isVisible())
         await_call(lambda done: QTimer.singleShot(400, lambda: done(None, None)))
-        self.assertEqual(window.queue.count(), 4)
-        self.assertEqual(window.filter_camera.count(), 3)
+        self.assertEqual(window.queue.count(), 1)  # Older fixture classes are outside the approved catalog.
         bad = Path(self.directory.name) / "битый.png"
         bad.write_bytes(b"not an image")
         self.assertIsNone(window.read_image(str(bad)))
@@ -207,7 +225,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.current_incident["observation_count"], 3)
         window.resize(window.minimumSize())
         APP.processEvents()
-        for control in (window.action, window.apply_action):
+        for control in (window.evidence, window.next_photo):
             edge = control.mapTo(window, QPoint(control.width() - 1, control.height() - 1))
             self.assertTrue(window.rect().contains(edge), control.accessibleName())
 
@@ -337,34 +355,30 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("В работе 1", report.summary.text())
         self.assertFalse(any("Переходы" in window.tabs.tabText(i) for i in range(window.tabs.count())))
         window.open_in_progress()
-        self.assertEqual(window.filter_status.currentData(), "assigned")
+        self.assertEqual(window.filter_status.currentData(), "working")
 
-    def test_urgent_banner_filters_and_after_frame_in_window(self):
+    def test_pending_indicator_gallery_and_confirmation(self):
         window = FocusWindow(self.demo, "", demo=True)
         self.addCleanup(window.close)
         window.show()
         window.play_scenario()
-        wait_until(window.alert.isVisible)
-        self.assertTrue(window.alert.isVisible())
-        self.assertIn("! Срочно", window.alert_label.text())
-        incident_id = window.alert_id
-        self.assertIn("!", window.queue.item(0).text())
-        window.filter_group.setCurrentIndex(window.filter_group.findData("storm"))
-        window.filter_class.setCurrentIndex(window.filter_class.findData("hanging_wire"))
-        wait_until(lambda: any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
-        self.assertEqual(window.queue.count(), 1)
-        self.assertEqual(window.current_id, incident_id)
+        wait_until(lambda: any(row.get("demo_scenario") for row in window.incidents.values()))
+        self.assertTrue(window.pending_indicator.isVisible())
+        incident_id = next(key for key, row in window.incidents.items() if row.get("demo_scenario"))
+        window.select_on_map(incident_id)
+        wait_until(lambda: window.evidence.count() == 2)
+        self.assertEqual(window.evidence.tabText(1), "Ракурс 1")
+        window.next_photo.click()
+        self.assertEqual(window.evidence.currentIndex(), 1)
+        window.prev_photo.click()
+        self.assertEqual(window.evidence.currentIndex(), 0)
         self.assertTrue(window.detail_timer.isActive())
         self.assertTrue(window.incident_clock_label.text().startswith("С регистрации · "))
-        self.assertTrue(any("Другой ракурс" in window.evidence.itemText(i) for i in range(window.evidence.count())))
         window.choose_after()
-        wait_until(lambda: window.evidence.currentText() == "После работ")
-        self.assertEqual(window.evidence.currentText(), "После работ")
-        window.alert.hide()
-        window.refresh_incidents()
-        await_call(lambda done: QTimer.singleShot(180, lambda: done(None, None)))
-        self.assertFalse(window.alert.isVisible())
-        self.assertGreaterEqual(window.report.table.rowCount(), 1)
+        wait_until(lambda: window.evidence.tabText(window.evidence.currentIndex()) == "После работ")
+        self.assertEqual(window.evidence.count(), 3)
+        window.confirm_incident.click()
+        wait_until(lambda: not window.confirm_incident.isVisible())
 
     def test_map_engine_failure_is_reported_without_opening_the_network(self):
         panel = YandexMap("test-key")

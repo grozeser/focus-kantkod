@@ -103,7 +103,7 @@ class DemoApi(QObject):
                 "camera_id": camera["id"], "status": "confirmed" if index == 1 else "pending",
                 "longitude": camera["longitude"] + (index // 2) * 0.0015,
                 "latitude": camera["latitude"] + (index // 2) * 0.001,
-                "first_seen_at": timestamp(), "last_seen_at": timestamp(),
+                "registered_at": timestamp(), "first_seen_at": timestamp(), "last_seen_at": timestamp(),
                 "observation_count": 3 if index == 1 else 1,
                 "frame_id": frame_id, "findings": [finding], "history": [],
                 "site_id": f"site-{camera['id']}", "site_name": camera["name"].split(" · ")[-1],

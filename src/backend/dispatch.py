@@ -24,9 +24,9 @@ DEMO_ROUTES = {
         ("МКУ «ГДСР»", "Обозначить и при необходимости оградить опасный участок", 120),
         ("Владелец инженерной сети", "Проверить и восстановить крышку люка", None),
     ],
-    "flooding": [("МБУ «Гидротехник»", "Проверить городскую ливневую сеть", None)],
-    "fallen_tree": [("Дорожная служба · демо", "Оградить участок и освободить проезд от дерева", None)],
-    "road_ice": [("Дорожная служба · демо", "Проверить видимую наледь и обработать опасный участок", None)],
+    "flooding": [("МБУ «Гидротехник»", "Проверить городскую ливневую сеть", 360)],
+    "fallen_tree": [("Дорожная служба · демо", "Оградить участок и освободить проезд от дерева", 240)],
+    "road_ice": [("Дорожная служба · демо", "Проверить видимую наледь и обработать опасный участок", 300)],
     "road_damage": [("МКУ «ГДСР»", "Обследовать повреждение покрытия", None)],
     "fire_smoke": [("ЕДДС", "Принять автоматический сигнал о дыме или пламени", None)],
     "hanging_wire": [("ЕДДС", "Принять автоматический сигнал об опасном проводе", None)],
@@ -82,7 +82,8 @@ class Dispatch:
             if camera_id == "demo-unmapped" and kind not in EMERGENCY_CLASSES:
                 return []
             fallback = [(recommended_service({"class_id": kind}), "Проверить и обработать сообщение", None)]
-            return [(service, task, minutes, self.test_to, None, None, None if kind in EMERGENCY_CLASSES else 5)
+            return [(service, task, minutes, self.test_to, None, "Учебный срок" if minutes else None,
+                     None if kind in EMERGENCY_CLASSES else 5)
                     for service, task, minutes in DEMO_ROUTES.get(kind, fallback)]
         matched = self.configured_route(f"{camera_id}:{kind}")
         return matched or (self.configured_route(f"emergency:{kind}") if kind in EMERGENCY_CLASSES else [])

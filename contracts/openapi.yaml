@@ -2,11 +2,6 @@ openapi: 3.1.0
 info:
   title: Фокус · локальный API
   version: 0.2.0
-servers:
-- url: http://127.0.0.1:{port}
-  variables:
-    port:
-      default: '8765'
 paths:
   /api/v1/health:
     get:
@@ -1330,6 +1325,11 @@ components:
         delivery_error:
           type: boolean
           title: Delivery Error
+        place:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Place
       type: object
       required:
       - id
@@ -1575,6 +1575,17 @@ components:
             format: date-time
           - type: 'null'
           title: Closed At
+        registered_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Registered At
+        scenario_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scenario Id
         observations:
           type: integer
           title: Observations
@@ -1767,6 +1778,17 @@ components:
             format: date-time
           - type: 'null'
           title: Closed At
+        registered_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Registered At
+        scenario_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Scenario Id
         observations:
           type: integer
           title: Observations
@@ -2233,3 +2255,8 @@ components:
     HTTPBearer:
       type: http
       scheme: bearer
+servers:
+- url: http://127.0.0.1:{port}
+  variables:
+    port:
+      default: '8765'

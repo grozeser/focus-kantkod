@@ -154,12 +154,16 @@ def elapsed_hms(duration):
     return f"{hours:02}:{minutes:02}:{seconds:02}"
 
 
-def incident_clock(incident, now):
+def incident_registration(incident):
     history = [event for event in incident.get("history") or [] if isinstance(event, dict)]
-    recorded = next((
+    return city_time(incident.get("registered_at")) or next((
         city_time(event.get("at") or event.get("created_at"))
         for event in history if event.get("action") in {"created", "split_in"}
     ), None)
+
+
+def incident_clock(incident, now):
+    recorded = incident_registration(incident)
     started = recorded or city_time(incident.get("first_seen_at"))
     if started is None:
         return "Время начала не зафиксировано"
@@ -173,13 +177,49 @@ def incident_clock(incident, now):
         end = city_time(dispatch.get("completed_at")) if status == "closed" else None
         end = end or next((
             city_time(event.get("at") or event.get("created_at"))
-            for event in reversed(history) if event.get("action") == stop_action
+            for event in reversed(incident.get("history") or [])
+            if isinstance(event, dict) and event.get("action") == stop_action
         ), None)
         if end is None or end < started:
             return "Время завершения не зафиксировано"
         label = "До закрытия" if status == "closed" else "До отклонения"
 
     return f"{label} · {elapsed_hms(end - started)}"
+
+
+QUEUE_STATUSES = {
+    "pending": "Ожидает подтверждения",
+    "working": "В работе",
+    "completed": "Завершено",
+    "overdue": "Не выполнено",
+    "completed_late": "Выполнено",
+}
+
+
+def queue_status(incident, now):
+    status = incident.get("status")
+    dispatch = incident.get("dispatch") or {}
+    closed_at = city_time(dispatch.get("completed_at") or incident.get("closed_at"))
+    overdue, late, sent = False, False, False
+    for delivery in dispatch.get("deliveries", ()):
+        sent |= bool(delivery.get("sent_at"))
+        deadline = city_time(delivery.get("deadline"))
+        if deadline is None:
+            continue
+        finished = city_time(delivery.get("finished_at")) or closed_at
+        late |= finished is not None and finished > deadline
+        overdue |= now > deadline and (closed_at is None or finished is None or finished > deadline)
+    if status == "rejected":
+        return None
+    if status == "closed" or dispatch.get("phase") == "completed":
+        return "completed_late" if late else "completed"
+    if overdue:
+        return "overdue"
+    if sent or status == "assigned" or dispatch.get("phase") in {"sent", "processed", "checking"}:
+        return "working"
+    if status in {"pending", "review"} and not dispatch:
+        return "pending"
+    return "routing"
 
 
 def period_start(period, now):

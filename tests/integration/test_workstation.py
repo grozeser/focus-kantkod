@@ -134,7 +134,8 @@ def test_direct_dispatch_sends_each_route_and_closes_with_control_frame(tmp_path
         assert "Наледь на одной полосе" in waste.get_body().get_content()
         assert next(waste.iter_attachments()).get_content_type() == "image/jpeg"
         delivery = sent["dispatch"]["deliveries"][0]
-        assert delivery["sent_at"] and delivery["deadline"] is None
+        assert delivery["sent_at"] and delivery["deadline"]
+        assert delivery["rule"] == "Учебный срок"
         assert api.patch(API + container, json={"action": "confirm"}).status_code == 409
         route = API + container + "/dispatch"
         assert api.post(route, json={"action": "dispatch_check"}).status_code == 409
@@ -423,7 +424,8 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
         assert predicate()
 
     server = uvicorn.Server(uvicorn.Config(
-        create_app(tmp_path / "profile", payload, "integration-token", mock=True, direct_mail=True),
+        create_app(tmp_path / "profile", payload, "integration-token", mock=True, direct_mail=True,
+                   require_confirmation=True),
         log_level="warning",
     ))
     with socket.socket() as listener:
@@ -444,24 +446,22 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
                 assert "Тестовый режим" in window.health.text()
                 window.mail_fixtures.click()
                 window.analyze_button.click()
-                wait_for(lambda: any(row.get("class_id") == "road_ice"
-                                     and (row.get("dispatch") or {}).get("phase") == "sent"
-                                     for row in window.incidents.values()))
-                container_id = next(key for key, row in window.incidents.items()
-                                    if row["class_id"] == "road_ice")
-                window.select_on_map(container_id)
-                wait_for(lambda: window.action.findData("dispatch_accept") >= 0)
-                assert "С отправки " in window.dispatch_info.text()
-                assert window.action.findData("assign") == -1
-                window.action.setCurrentIndex(window.action.findData("dispatch_accept"))
-                window.apply_action.click()
-                wait_for(lambda: window.action.findData("dispatch_check") >= 0)
-                window.action.setCurrentIndex(window.action.findData("dispatch_check"))
-                window.apply_action.click()
-                wait_for(lambda: "Завершено" in window.detail_info.text())
-                assert "После работ" in [window.evidence.itemText(i) for i in range(window.evidence.count())]
+                wait_for(lambda: any(row.get("class_id") == "road_ice" for row in window.incidents.values()))
+                ice_id = next(key for key, row in window.incidents.items() if row["class_id"] == "road_ice")
+                assert not window.incidents[ice_id].get("dispatch")
+                window.select_on_map(ice_id)
+                wait_for(window.confirm_incident.isVisible)
+                assert "Гололёд · Наледь на одной полосе" == window.detail_title.text()
+                window.confirm_incident.click()
+                wait_for(lambda: "В работе" in window.dispatch_info.text())
                 window.tabs.setCurrentWidget(window.mailbox)
-                wait_for(lambda: window.mailbox.list.count() == 5)
+                wait_for(lambda: window.mailbox.list.count() == 1)
+                wait_for(window.mailbox.accept.isEnabled)
+                window.mailbox.accept.click()
+                wait_for(window.mailbox.done.isEnabled)
+                window.mailbox.done.click()
+                wait_for(lambda: "Завершено" in window.dispatch_info.text())
+                assert "После работ" in [window.evidence.tabText(i) for i in range(window.evidence.count())]
                 window.mailbox.search.setText("Возможный гололёд")
                 wait_for(lambda: window.mailbox.list.count() == 1 and "Наледь на одной полосе" in window.mailbox.body.toPlainText())
                 assert "С отправки " in window.mailbox.clock.text()

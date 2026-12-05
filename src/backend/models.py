@@ -259,6 +259,7 @@ class DispatchDelivery(BaseModel):
     processed_at: AwareDatetime | None
     finished_at: AwareDatetime | None
     delivery_error: bool
+    place: str | None = None
 
 
 class DispatchStatus(BaseModel):
@@ -295,6 +296,8 @@ class IncidentSummary(BaseModel):
     first_seen: AwareDatetime
     last_seen: AwareDatetime
     closed_at: AwareDatetime | None = None
+    registered_at: AwareDatetime | None = None
+    scenario_id: str | None = None
     observations: int
     dispatch: DispatchStatus | None = None
 

@@ -60,6 +60,12 @@ SCENARIOS = {
 }
 
 ACTIVE_FAMILIES = frozenset(item.family for item in SCENARIOS.values())
+SCENARIOS_BY_TITLE = {(item.family, item.title): key for key, item in SCENARIOS.items()}
+
+
+def incident_scenario(family, description):
+    # Existing profiles store the catalog title as a prefix in the evidence.
+    return SCENARIOS_BY_TITLE.get((family, (description or "").split(". ", 1)[0]))
 
 
 def available_scenarios(families, *, zone=None, frost=False, sequence=False):

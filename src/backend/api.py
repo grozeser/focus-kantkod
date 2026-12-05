@@ -170,10 +170,12 @@ async def work_queue(store, runtime, cameras, planner, priority_cameras):
 
 
 def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysis_timeout=90,
-               ffmpeg: Path | None = None, direct_mail=False, detailed_vision=False, seed_demo=False):
+               ffmpeg: Path | None = None, direct_mail=False, detailed_vision=False, seed_demo=False,
+               require_confirmation=False):
     if not token:
         raise ValueError("Session token is required")
     store = Store(data_dir)
+    store.require_confirmation = require_confirmation
     runtime = Runtime(mock=mock, payload=payload, logs=data_dir / "logs", timeout=analysis_timeout,
                       detailed_vision=detailed_vision)
     decoder = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"

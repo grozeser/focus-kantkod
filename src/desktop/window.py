@@ -7,19 +7,19 @@ from urllib.parse import quote
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QBoxLayout, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMainWindow, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTabWidget, QToolButton,
+    QMainWindow, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTabBar, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 from src.image_limits import MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS
-from src.vision.catalog import SCENARIOS
+from src.vision.catalog import SCENARIOS, incident_scenario
 
 from .api import russian_caption
 from .domain import (
-    ACTIONS, ACTIVE_CLASSES as CLASSES, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLOSED, DISPATCH_STATES,
-    PRIORITIES, PRIORITY_ORDER, STATUSES, TRANSITIONS, category, city_time, elapsed_hms, incident_clock, priority,
+    ACTIONS, ACTIVE_CLASSES as CLASSES, CATEGORIES, CITY_TIME, CLASS_CATEGORIES, CLOSED,
+    QUEUE_STATUSES, TRANSITIONS, category, city_time, incident_clock, incident_registration, priority, queue_status,
 )
 from .mailbox import Mailbox
 from .report import ExecutionReport, HotspotReport, fill_options
@@ -90,16 +90,8 @@ class QueueFilter(QComboBox):
         super().mouseReleaseEvent(event)
 
 
-class IncidentToolbar(QWidget):
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        direction = (QBoxLayout.Direction.LeftToRight if event.size().width() >= 690
-                     else QBoxLayout.Direction.TopToBottom)
-        self.layout().setDirection(direction)
-
-
 class FramePreview(QGraphicsView):
-    def __init__(self):
+    def __init__(self, *, show_labels=True):
         scene = QGraphicsScene()
         super().__init__(scene)
         scene.setParent(self)
@@ -110,6 +102,7 @@ class FramePreview(QGraphicsView):
         self.setTransformationAnchor(self.ViewportAnchor.AnchorUnderMouse)
         self.size_in_pixels = None
         self.original = None
+        self.show_labels = show_labels
 
     def show_image(self, pixmap=None, findings=()):
         scene = self.scene()
@@ -133,6 +126,8 @@ class FramePreview(QGraphicsView):
             pen = QPen(color, 2)
             pen.setCosmetic(True)
             scene.addRect(QRectF(left, top, right - left, bottom - top), pen)
+            if not self.show_labels:
+                continue
             scenario = SCENARIOS.get(finding.get("scenario_id"))
             title = scene.addSimpleText(scenario.title if scenario else CLASSES.get(finding.get("class_id"), "Объект"),
                                         QFont("Montserrat", 13))
@@ -194,8 +189,7 @@ class FocusWindow(QMainWindow):
         self.detail_revision = 0
         self.evidence_revision = 0
         self.selected_evidence_id = None
-        self.announced_urgent = set()
-        self.alert_id = None
+        self.queue_states = {}
         self.loading_incidents = False
         self.reload_incidents = False
         self.pending_imports = []
@@ -246,19 +240,19 @@ class FocusWindow(QMainWindow):
         self.health.setMaximumWidth(420)
         self.health.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header_layout.addWidget(self.health, 1)
+        self.pending_indicator = QWidget()
+        self.pending_indicator.setMinimumWidth(144)
+        pending_layout = QVBoxLayout(self.pending_indicator)
+        pending_layout.setContentsMargins(6, 0, 0, 0)
+        pending_layout.setSpacing(1)
+        indicator = QPushButton("!", objectName="pendingIndicator")
+        indicator.setAccessibleName("Показать заявки, ожидающие подтверждения")
+        indicator.clicked.connect(self.show_pending)
+        pending_layout.addWidget(indicator, alignment=Qt.AlignmentFlag.AlignHCenter)
+        pending_layout.addWidget(text_label("Есть заявки, ожидающие подтверждения", "pendingNote"))
+        self.pending_indicator.hide()
+        header_layout.addWidget(self.pending_indicator)
         layout.addWidget(header)
-        self.alert = QFrame(objectName="urgent")
-        alert_layout = QHBoxLayout(self.alert)
-        self.alert_label = text_label("", "urgentText")
-        alert_layout.addWidget(self.alert_label, 1)
-        open_alert = QPushButton("Открыть инцидент")
-        open_alert.clicked.connect(lambda: self.select_on_map(self.alert_id) if self.alert_id else None)
-        dismiss = QPushButton("Скрыть уведомление")
-        dismiss.clicked.connect(self.alert.hide)
-        alert_layout.addWidget(open_alert)
-        alert_layout.addWidget(dismiss)
-        self.alert.hide()
-        layout.addWidget(self.alert)
         self.tabs = QTabWidget()
         self.tabs.tabBar().hide()
         self.tabs.addTab(self.build_queue(), "Инциденты")
@@ -375,14 +369,12 @@ class FocusWindow(QMainWindow):
         right_layout.setSpacing(5)
         left_layout.addWidget(text_label("Очередь инцидентов", "queueHeading"))
         self.filter_group, self.filter_class = QueueFilter(), QueueFilter()
-        self.filter_status, self.filter_camera, self.filter_priority = QueueFilter(), QueueFilter(), QueueFilter()
+        self.filter_status = QueueFilter()
         self.featured_filter = None
         for box, label, values in [
-            (self.filter_group, "Все категории", CATEGORIES),
-            (self.filter_class, "Все типы", CLASSES),
-            (self.filter_status, "Все статусы", {**STATUSES, **DISPATCH_STATES}),
-            (self.filter_camera, "Все камеры", {}),
-            (self.filter_priority, "Любая срочность", PRIORITIES),
+            (self.filter_group, "Все категории", {key: value for key, value in CATEGORIES.items() if key != "other"}),
+            (self.filter_class, "Все типы", {}),
+            (self.filter_status, "Все статусы", QUEUE_STATUSES),
         ]:
             box.setObjectName("queueFilter")
             box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -395,9 +387,13 @@ class FocusWindow(QMainWindow):
             box.engaged.connect(lambda control=box: self.feature_filter(control))
             left_layout.addWidget(box)
         self.feature_filter(self.filter_group)
-        work_filter = QPushButton("В работе", objectName="inProgress")
-        work_filter.clicked.connect(self.open_in_progress)
-        left_layout.addWidget(work_filter)
+        self.filter_class.setEnabled(False)
+        self.filter_class.setToolTip("Выберите категорию, чтобы увидеть её 15 типов")
+        divider = QFrame(objectName="queueDivider")
+        divider.setFixedHeight(2)
+        left_layout.addSpacing(4)
+        left_layout.addWidget(divider)
+        left_layout.addSpacing(4)
         self.queue = QListWidget(objectName="incidentQueue")
         self.queue.setAccessibleName("Очередь инцидентов")
         self.queue.setWordWrap(True)
@@ -409,77 +405,53 @@ class FocusWindow(QMainWindow):
         reload_button.clicked.connect(self.refresh_data)
         left_layout.addWidget(reload_button)
         if self.demo:
-            scenario = QPushButton("Демосценарий · срочный сигнал")
+            scenario = QPushButton("Демосценарий")
             scenario.clicked.connect(self.play_scenario)
             left_layout.addWidget(scenario)
         self.detail_title = text_label("Выберите инцидент", "detailHeading")
         self.detail_info = text_label("", "muted")
+        self.dispatch_info = text_label("", "incidentStatus")
+        self.late_note = text_label("(Не в срок)", "pendingNote")
+        self.late_note.hide()
+        self.incident_clock_label = text_label("", "incidentStatus")
+        self.incident_clock_label.setAccessibleName("Время с регистрации инцидента")
+        self.confirm_incident = QPushButton("Подтвердить заявку", objectName="primary")
+        self.confirm_incident.clicked.connect(lambda: self.change_incident("confirm"))
+        self.confirm_incident.hide()
         right_layout.addWidget(self.detail_title)
-        right_layout.addWidget(self.detail_info)
-        self.dispatch_info = text_label("", "muted")
         right_layout.addWidget(self.dispatch_info)
-        self.detail_preview = FramePreview()
+        right_layout.addWidget(self.late_note)
+        right_layout.addWidget(self.detail_info)
+        meta_actions = QHBoxLayout()
+        meta_actions.addWidget(self.incident_clock_label, 1)
+        meta_actions.addWidget(self.confirm_incident)
+        right_layout.addLayout(meta_actions)
+        self.detail_preview = FramePreview(show_labels=False)
         self.detail_preview.setMinimumHeight(82)
         right_layout.addWidget(self.detail_preview, 2)
+        self.detail_preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.detail_preview.customContextMenuRequested.connect(self.incident_menu)
         self.frame_info = text_label("", "muted")
         right_layout.addWidget(self.frame_info)
-        toolbar = IncidentToolbar()
-        row = QBoxLayout(QBoxLayout.Direction.TopToBottom, toolbar)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(6)
-        self.evidence = QComboBox()
-        self.evidence.setAccessibleName("Кадры в карточке")
-        self.evidence.currentIndexChanged.connect(self.load_evidence)
-        self.evidence.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.evidence.setMinimumContentsLength(5)
-        buttons.addWidget(self.evidence, 1)
-        fit = QPushButton("Вписать кадр")
-        fit.clicked.connect(self.detail_preview.fit_frame)
-        buttons.addWidget(fit)
-        zoom = QPushButton("Увеличить")
-        zoom.clicked.connect(self.detail_preview.enlarge)
-        buttons.addWidget(zoom)
-        original = QPushButton("Открыть оригинал")
-        original.clicked.connect(self.detail_preview.open_original)
-        buttons.addWidget(original)
-        self.attach_after = QPushButton("Фото после")
-        self.attach_after.setEnabled(False)
-        self.attach_after.clicked.connect(self.choose_after)
-        buttons.addWidget(self.attach_after)
-        row.addLayout(buttons, 5)
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
-        self.action = QComboBox()
-        self.action.setAccessibleName("Действие с инцидентом")
-        self.action.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.action.setMinimumContentsLength(9)
-        actions.addWidget(self.action, 1)
-        self.apply_action = QPushButton("Применить", objectName="primary")
-        self.apply_action.setEnabled(False)
-        self.apply_action.clicked.connect(self.change_incident)
-        actions.addWidget(self.apply_action)
-        row.addLayout(actions, 3)
-        right_layout.addWidget(toolbar)
-        decision_panel = QFrame(objectName="decisionPanel")
-        decision_layout = QVBoxLayout(decision_panel)
-        decision_layout.setContentsMargins(10, 9, 13, 8)
-        decision_header = QHBoxLayout()
-        self.incident_clock_label = text_label("", "decisionTitle")
-        self.incident_clock_label.setAccessibleName("Время с регистрации инцидента")
-        self.incident_clock_label.setToolTip("Время карточки в «Фокусе». Сроки внешней службы учитываются отдельно.")
-        decision_header.addWidget(self.incident_clock_label, 1)
-        decision_title = text_label("История решений", "decisionTitle")
-        decision_title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        decision_header.addWidget(decision_title)
-        decision_layout.addLayout(decision_header)
-        self.history = QPlainTextEdit(readOnly=True, objectName="decisionHistory")
-        self.history.setAccessibleName("История решений")
-        self.history.setMaximumBlockCount(100)
-        self.history.setMinimumHeight(42)
-        decision_layout.addWidget(self.history, 1)
-        right_layout.addWidget(decision_panel, 1)
+        gallery = QHBoxLayout()
+        self.prev_photo = QPushButton("‹", objectName="galleryArrow")
+        self.next_photo = QPushButton("›", objectName="galleryArrow")
+        self.prev_photo.setAccessibleName("Предыдущее фото")
+        self.next_photo.setAccessibleName("Следующее фото")
+        self.evidence = QTabBar(objectName="photoGallery")
+        self.evidence.setAccessibleName("Фотогалерея инцидента")
+        self.evidence.setDrawBase(False)
+        self.evidence.setExpanding(False)
+        self.evidence.setElideMode(Qt.TextElideMode.ElideRight)
+        self.evidence.currentChanged.connect(self.load_evidence)
+        self.prev_photo.clicked.connect(lambda: self.evidence.setCurrentIndex(self.evidence.currentIndex() - 1))
+        self.next_photo.clicked.connect(lambda: self.evidence.setCurrentIndex(self.evidence.currentIndex() + 1))
+        self.gallery_panel = QWidget()
+        self.gallery_panel.setLayout(gallery)
+        for widget, stretch in ((self.prev_photo, 0), (self.evidence, 1), (self.next_photo, 0)):
+            gallery.addWidget(widget, stretch)
+        self.gallery_panel.hide()
+        right_layout.addWidget(self.gallery_panel)
         pane.addWidget(left)
         pane.addWidget(right)
         pane.setChildrenCollapsible(False)
@@ -585,17 +557,15 @@ class FocusWindow(QMainWindow):
             self.notice.setText(error or "Список камер недоступен.")
             return
         self.cameras = {str(camera["id"]): camera for camera in result if isinstance(camera, dict) and camera.get("id")}
-        for box, first_option in (
-            (self.filter_camera, "Все камеры"), (self.camera_choice, "Источник без геопривязки"),
-        ):
-            selection = box.currentData()
-            box.blockSignals(True)
-            box.clear()
-            box.addItem(first_option, "")
-            for camera_id, camera in self.cameras.items():
-                box.addItem(str(camera.get("name") or camera_id), camera_id)
-            box.setCurrentIndex(max(0, box.findData(selection)))
-            box.blockSignals(False)
+        box = self.camera_choice
+        selection = box.currentData()
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("Источник без геопривязки", "")
+        for camera_id, camera in self.cameras.items():
+            box.addItem(str(camera.get("name") or camera_id), camera_id)
+        box.setCurrentIndex(max(0, box.findData(selection)))
+        box.blockSignals(False)
         self.update_map()
         self.update_report()
 
@@ -622,6 +592,9 @@ class FocusWindow(QMainWindow):
             return
         incidents = {str(item["id"]): item for item in result if isinstance(item, dict) and item.get("id")}
         if self.incidents == incidents:
+            states = self.incident_states()
+            if self.queue_states != states:
+                self.render_incidents()
             if self.tabs.currentWidget() is self.execution_report:
                 self.execution_report.set_records(list(incidents.values()), self.cameras)
             return
@@ -629,7 +602,6 @@ class FocusWindow(QMainWindow):
         self.render_incidents()
         self.update_map()
         self.update_report()
-        self.show_urgent()
 
     def update_report(self):
         records = list(self.incidents.values())
@@ -638,29 +610,34 @@ class FocusWindow(QMainWindow):
         self.execution_report.set_records(records, self.cameras)
 
     def open_in_progress(self):
-        for box in (self.filter_group, self.filter_class, self.filter_camera, self.filter_priority):
-            box.setCurrentIndex(0)
-        self.filter_status.setCurrentIndex(self.filter_status.findData("assigned"))
+        self.filter_group.setCurrentIndex(0)
+        self.filter_class.setCurrentIndex(0)
+        self.filter_status.setCurrentIndex(self.filter_status.findData("working"))
 
-    def show_urgent(self):
-        active = {
-            key: row for key, row in self.incidents.items()
-            if row.get("status") not in CLOSED and priority(row)[0] == "urgent"
-        }
-        self.announced_urgent.intersection_update(active)
-        unseen = active.keys() - self.announced_urgent
-        if unseen:
-            key = max(unseen, key=lambda identifier: str(active[identifier].get("first_seen_at", "")))
-            self.alert_id = key
-            self.announced_urgent.update(unseen)
-            label = CLASSES.get(active[key].get("class_id"), "Срочный инцидент")
-            location = active[key].get("site_name") or self.camera_name(active[key].get("camera_id"))
-            self.alert_label.setText(f"! Срочно · {label} · {location}" + (
-                f" · Новых срочных: {len(unseen)}" if len(unseen) > 1 else ""
-            ))
-            self.alert.show()
-        elif self.alert_id not in active:
-            self.alert.hide()
+    def show_pending(self):
+        self.tabs.setCurrentIndex(0)
+        self.filter_group.setCurrentIndex(0)
+        self.filter_class.setCurrentIndex(0)
+        self.filter_status.setCurrentIndex(self.filter_status.findData("pending"))
+
+    def incident_states(self):
+        now = datetime.now(CITY_TIME)
+        return {key: queue_status(row, now) for key, row in self.incidents.items() if category(row) != "other"}
+
+    @staticmethod
+    def scenario_key(incident):
+        return incident.get("scenario_id") or incident_scenario(incident.get("class_id"), incident.get("description"))
+
+    @staticmethod
+    def incident_type(incident):
+        scenario = SCENARIOS.get(FocusWindow.scenario_key(incident))
+        return scenario.title if scenario else "Тип не уточнён"
+
+    def incident_address(self, incident):
+        dispatch = incident.get("dispatch") or {}
+        places = dict.fromkeys(mail["place"] for mail in dispatch.get("deliveries", ()) if mail.get("place"))
+        camera = self.cameras.get(str(incident.get("camera_id")), {})
+        return ", ".join(places) or incident.get("site_name") or camera.get("area") or "Не указан"
 
     def play_scenario(self):
         def finish(_result, error):
@@ -671,47 +648,43 @@ class FocusWindow(QMainWindow):
 
     def filter_incident_types(self):
         group = self.filter_group.currentData()
-        choices = {code: name for code, name in CLASSES.items() if not group or CLASS_CATEGORIES[code] == group}
+        choices = {
+            key: scenario.title for key, scenario in SCENARIOS.items()
+            if group and CLASS_CATEGORIES.get(scenario.family) == group
+        }
         fill_options(self.filter_class, "Все типы", choices, self.filter_class.currentData())
+        self.filter_class.setEnabled(bool(group))
+        self.filter_class.setToolTip("" if group else "Выберите категорию, чтобы увидеть её 15 типов")
         self.render_incidents()
 
     def render_incidents(self):
-        filters = {
-            "class_id": self.filter_class.currentData(),
-            "camera_id": self.filter_camera.currentData(),
-        }
-        selection = self.current_id
-        group = self.filter_group.currentData()
-        status_filter = self.filter_status.currentData()
-        priority_filter = self.filter_priority.currentData()
-        by_date = sorted(self.incidents.items(), key=lambda row: str(row[1].get("last_seen_at", "")), reverse=True)
-        ordered = sorted(by_date, key=lambda row: (
-            row[1].get("status") in CLOSED, PRIORITY_ORDER[priority(row[1])[0]],
-        ))
+        self.queue_states = self.incident_states()
+        self.pending_indicator.setVisible("pending" in self.queue_states.values())
+        selected_type = self.filter_class.currentData()
+        selected_group = self.filter_group.currentData()
+        selected_status = self.filter_status.currentData()
+        order = sorted(self.incidents.items(), key=lambda row: str(row[1].get("last_seen_at", "")), reverse=True)
         self.queue.blockSignals(True)
         self.queue.clear()
         preferred = None
-        for key, incident in ordered:
-            if any(value and str(incident.get(field)) != value for field, value in filters.items()):
+        for key, incident in order:
+            state = self.queue_states.get(key)
+            if state is None or (selected_status and selected_status != state):
                 continue
-            level, _ = priority(incident)
-            if priority_filter and level != priority_filter:
+            if selected_group and category(incident) != selected_group:
                 continue
-            phase = (incident.get("dispatch") or {}).get("phase")
-            if status_filter and status_filter not in (phase, incident.get("status")):
+            if selected_type and self.scenario_key(incident) != selected_type:
                 continue
-            if group and category(incident) != group:
-                continue
-            alert = "!  " if level == "urgent" and incident.get("status") not in CLOSED else ""
+            status = QUEUE_STATUSES.get(state, "Передача в службу")
+            if state == "completed_late":
+                status += " · (Не в срок)"
             row = QListWidgetItem(
-                f'{alert}{CLASSES.get(incident.get("class_id"), "Инцидент")}\n'
-                f'{DISPATCH_STATES.get(phase) or STATUSES.get(incident.get("status"), "Неизвестный статус")} · '
-                f'{self.camera_name(incident.get("camera_id"))}\n'
-                f'{display_time(incident.get("last_seen_at"))} · Наблюдений: {incident.get("observation_count", 1)}'
+                f"{self.incident_type(incident)}\n{status} · {self.incident_address(incident)}\n"
+                f"{display_time(incident.get('registered_at') or incident.get('first_seen_at'))}"
             )
             row.setData(ROLE, key)
             self.queue.addItem(row)
-            if key == selection:
+            if key == self.current_id:
                 preferred = row
         self.queue.blockSignals(False)
         self.queue.setCurrentItem(preferred or self.queue.item(0))
@@ -730,12 +703,11 @@ class FocusWindow(QMainWindow):
         self.current_id = selected
         self.detail_preview.show_image()
         self.evidence.blockSignals(True)
-        self.evidence.clear()
+        self.clear_evidence()
         self.evidence.blockSignals(False)
-        self.attach_after.setEnabled(False)
-        self.history.clear()
-        self.action.clear()
-        self.apply_action.setEnabled(False)
+        self.gallery_panel.hide()
+        self.confirm_incident.hide()
+        self.late_note.hide()
         self.current_incident = None
         self.detail_timer.stop()
         self.incident_clock_label.clear()
@@ -757,102 +729,92 @@ class FocusWindow(QMainWindow):
             self.detail_info.setText(error or "Сервер вернул неполную карточку.")
             return
         self.current_incident = incident
-        status = incident.get("status")
+        self.detail_title.setText(f"{CATEGORIES[category(incident)]} · {self.incident_type(incident)}")
         dispatch = incident.get("dispatch") or {}
-        phase = dispatch.get("phase")
-        if status in CLOSED:
+        services = dict.fromkeys(mail["service"] for mail in dispatch.get("deliveries", ()) if mail.get("service"))
+        service = ", ".join(services) or incident.get("assigned_to") or "Не назначена"
+        registered = incident_registration(incident)
+        registration = registered.strftime("%d.%m %H:%M") if registered else "Не зафиксировано"
+        self.detail_info.setText(
+            f"Адрес: {self.incident_address(incident)}   ·   Регистрация: {registration}\n"
+            f"Категория: {CATEGORIES[category(incident)]}   ·   Тип: {self.incident_type(incident)}\n"
+            f"Ответственная служба: {service}"
+        )
+        self.update_incident_clocks()
+        if incident.get("status") in CLOSED:
             self.detail_timer.stop()
         else:
             self.detail_timer.start()
-        self.detail_title.setText(CLASSES.get(incident.get("class_id"), "Инцидент"))
-        info = [
-            DISPATCH_STATES.get(phase) or STATUSES.get(status, "Статус не указан"),
-            str(incident.get("site_name") or self.camera_name(incident.get("camera_id"))),
-            CATEGORIES[category(incident)],
-            "Последнее наблюдение " + display_time(incident.get("last_seen_at")),
-        ]
-        if incident.get("assigned_to"):
-            info.append("Назначено в «Фокусе» — " + str(incident["assigned_to"]))
-        self.detail_info.setText(" · ".join(info))
-        self.update_incident_clocks()
-        self.frame_info.setText(str(incident.get("description") or ""))
-        self.history.setPlainText("\n".join(
-            f'{display_time(entry.get("created_at"))}  {ACTIONS.get(entry.get("action"), "Решение")}  '
-            f'{str(entry.get("comment") or "")}'
-            for entry in incident.get("history", []) if isinstance(entry, dict)
-        ))
-        self.action.clear()
-        available = [action for action in TRANSITIONS.get(status, {}) if action != "assign"] if not dispatch else []
-        if not dispatch and status in TRANSITIONS:
-            available.append("correct")
-            if len(incident.get("observations_detail", ())) > 1:
-                available.append("split")
-        if status != "rejected" and any(key != str(incident.get("camera_id")) for key in self.cameras):
-            available.append("attach_related")
-        for action in available:
-            self.action.addItem(ACTIONS[action], action)
-        if self.demo_directory and phase == "sent":
-            available.append("dispatch_accept")
-            self.action.addItem("Демо · служба приняла", "dispatch_accept")
-        if self.demo_directory and phase == "processed" and incident.get("class_id") in {
-            "fallen_tree", "road_ice", "flooding",
-        }:
-            available.append("dispatch_check")
-            self.action.addItem("Демо · проверить устранение", "dispatch_check")
-        self.apply_action.setEnabled(bool(available))
-        self.attach_after.setEnabled(not dispatch and status != "rejected")
+        self.frame_info.setText("Фотографии отсутствуют")
         self.evidence.blockSignals(True)
-        self.evidence.clear()
-        before, main = incident.get("before_frame_id"), incident.get("frame_id")
+        self.clear_evidence()
+        main = incident.get("frame_id") or incident.get("before_frame_id")
+        after = incident.get("after_frame_id")
         if main:
-            label = "Главный кадр" if before and before != main else "До работ"
-            self.evidence.addItem(label, {"frame_id": main, "findings": incident.get("findings") or []})
-        if before and before != main:
-            self.evidence.addItem("До работ · первое наблюдение", {"frame_id": before})
-        if baseline := incident.get("baseline_frame_id"):
-            self.evidence.addItem("До события · архивный кадр", {"frame_id": baseline})
-        if after := incident.get("after_frame_id"):
-            self.evidence.addItem("После работ", {"frame_id": after})
+            self.add_photo("Основное фото", {"frame_id": main, "findings": incident.get("findings") or []})
+        seen = {main, after}
+        angles = 0
         for item in incident.get("related_frames") or []:
-            if isinstance(item, dict) and item.get("frame_id"):
-                name = str(item.get("camera_name") or self.camera_name(item.get("camera_id")))
-                self.evidence.addItem("Другой ракурс · " + name, item)
+            frame_id = item.get("frame_id") if isinstance(item, dict) else None
+            if frame_id and frame_id not in seen:
+                angles += 1
+                self.add_photo(f"Ракурс {angles}", item)
+                seen.add(frame_id)
+                if angles == 2:
+                    break
+        if after:
+            self.add_photo("После работ", {"frame_id": after})
         for index in range(self.evidence.count()):
-            if self.evidence.itemData(index).get("frame_id") == self.selected_evidence_id:
+            if self.evidence.tabData(index)["frame_id"] == self.selected_evidence_id:
                 self.evidence.setCurrentIndex(index)
                 break
         self.evidence.blockSignals(False)
+        self.gallery_panel.setVisible(bool(self.evidence.count()))
         self.load_evidence()
+
+    def clear_evidence(self):
+        while self.evidence.count():
+            self.evidence.removeTab(0)
+
+    def add_photo(self, title, item):
+        index = self.evidence.addTab(title)
+        self.evidence.setTabData(index, item)
 
     def update_incident_clocks(self):
         if self.current_incident is None:
             return
-        current_time = datetime.now(CITY_TIME)
-        self.incident_clock_label.setText(incident_clock(self.current_incident, current_time))
-        dispatch = self.current_incident.get("dispatch") or {}
-        lines = []
-        for delivery in dispatch.get("deliveries", []):
-            sent_at = city_time(delivery.get("sent_at"))
-            deadline = city_time(delivery.get("deadline"))
-            if sent_at is None:
-                state = "Повторная отправка" if delivery["retrying"] else "Ожидает отправки"
-            else:
-                end = city_time(delivery.get("finished_at") or dispatch.get("completed_at"))
-                now = end or current_time
-                state = f"С отправки {elapsed_hms(now - sent_at)}"
-                if deadline is None:
-                    state += " · Срок уточняется"
-                elif not end:
-                    state += (" · Просрочено" if now > deadline else f" · Осталось {elapsed_hms(deadline - now)}")
-            lines.append(f'{delivery["service"]} · {state}')
-        if dispatch.get("note"):
-            lines.append(dispatch["note"])
-        self.dispatch_info.setText("\n".join(lines))
+        now = datetime.now(CITY_TIME)
+        incident = self.current_incident
+        state = queue_status(incident, now)
+        self.incident_clock_label.setText(incident_clock(incident, now))
+        self.dispatch_info.setText("Статус: " + QUEUE_STATUSES.get(state, "Передача в службу"))
+        self.late_note.setVisible(state == "completed_late")
+        self.confirm_incident.setVisible(state == "pending")
+
+    def incident_menu(self, point):
+        incident = self.current_incident
+        if not incident:
+            return
+        menu = QMenu(self)
+        if not incident.get("dispatch") and incident.get("status") != "rejected":
+            menu.addAction("Добавить фото после работ", self.choose_after)
+            for action in TRANSITIONS.get(incident.get("status"), {}):
+                if action != "confirm":
+                    menu.addAction(ACTIONS[action], lambda action=action: self.change_incident(action))
+        if len(incident.get("related_frames") or []) < 2 and any(
+            key != str(incident.get("camera_id")) for key in self.cameras
+        ):
+            menu.addAction("Добавить другой ракурс", lambda: self.change_incident("attach_related"))
+        if not menu.isEmpty():
+            menu.exec(self.detail_preview.mapToGlobal(point))
 
     def load_evidence(self, *_args):
         self.evidence_revision += 1
         revision = (self.detail_revision, self.evidence_revision)
-        item = self.evidence.currentData()
+        index = self.evidence.currentIndex()
+        self.prev_photo.setEnabled(index > 0)
+        self.next_photo.setEnabled(0 <= index < self.evidence.count() - 1)
+        item = self.evidence.tabData(index) if index >= 0 else None
         self.detail_preview.show_image()
         if item:
             self.selected_evidence_id = item["frame_id"]
@@ -904,32 +866,22 @@ class FocusWindow(QMainWindow):
         if self.read_image(name) is None:
             self.notice.setText("Кадр повреждён или превышает ограничение размера.")
             return
-        if action == "attach_after":
-            self.attach_after.setEnabled(False)
 
         def uploaded(reply, error):
             if error or not isinstance(reply, dict) or not reply.get("id"):
                 self.notice.setText(error or "Сервер не сохранил кадр.")
-                if revision == self.detail_revision:
-                    self.attach_after.setEnabled(True)
                 return
             self.save_attachment(incident_id, revision, reply["id"], action)
 
         self.api.request("UPLOAD", "/frames", uploaded, data={"path": name, "camera_id": camera_id})
 
     def save_attachment(self, incident_id, revision, frame_id, action):
-        if action == "attach_after" and revision == self.detail_revision:
-            self.attach_after.setEnabled(False)
-
         def finish(updated, error):
             message = "Фото после работ добавлено." if action == "attach_after" else "Другой ракурс добавлен."
             self.notice.setText(error or message)
-            if revision == self.detail_revision:
-                if error:
-                    self.attach_after.setEnabled(True)
-                else:
-                    self.selected_evidence_id = frame_id
-                    self.show_incident(revision, updated, None)
+            if revision == self.detail_revision and not error:
+                self.selected_evidence_id = frame_id
+                self.show_incident(revision, updated, None)
             if not error:
                 self.refresh_incidents()
 
@@ -938,25 +890,23 @@ class FocusWindow(QMainWindow):
             data={"action": action, "frame_id": frame_id},
         )
 
-    def change_incident(self):
-        if not self.current_incident or not self.action.currentData():
+    def change_incident(self, action):
+        if not self.current_incident:
             return
-        incident_id, revision, action = self.current_id, self.detail_revision, self.action.currentData()
-        if action in ("dispatch_accept", "dispatch_check"):
-            self.apply_action.setEnabled(False)
+        incident_id, revision = self.current_id, self.detail_revision
+        if action == "confirm":
+            self.confirm_incident.setEnabled(False)
 
-            def updated(data, error):
-                if self.current_id == incident_id:
-                    if error:
-                        self.apply_action.setEnabled(True)
-                    else:
-                        self.detail_revision += 1
-                        self.show_incident(self.detail_revision, data, None)
-                self.notice.setText(error or "Ответ тестовой службы получен.")
-                self.refresh_incidents()
+            def confirmed(result, error):
+                self.confirm_incident.setEnabled(True)
+                self.notice.setText(error or "Заявка подтверждена.")
+                if not error:
+                    if revision == self.detail_revision:
+                        self.show_incident(revision, result, None)
+                    self.refresh_incidents()
 
-            self.api.request("POST", f"/incidents/{endpoint_id(incident_id)}/dispatch", updated,
-                             data={"action": action})
+            self.api.request("PATCH", f"/incidents/{endpoint_id(incident_id)}", confirmed,
+                             data={"action": "confirm"})
             return
         if action == "attach_related":
             choices = {
@@ -982,6 +932,9 @@ class FocusWindow(QMainWindow):
             latitude = QLineEdit(str(location[1]) if location else "")
             form.addRow("Широта", latitude)
             form.addRow("Долгота", longitude)
+        elif action == "assign":
+            choice.setEditable(True)
+            form.addRow("Ответственная служба", choice)
         elif action == "split":
             for index, row in enumerate(self.current_incident["observations_detail"], start=1):
                 choice.addItem(f"Кадр {index} · {row.get('observed_at', '')}", row["id"])
@@ -1002,6 +955,11 @@ class FocusWindow(QMainWindow):
         data = {"action": action, "comment": comment.toPlainText().strip()[:1000]}
         if action == "correct":
             data["class_id"] = choice.currentData()
+        if action == "assign":
+            service = choice.currentText().strip()
+            if not service:
+                return
+            data["assigned_to"] = service
         if action == "split":
             data["finding_id"] = choice.currentData()
         if action == "correct" and (latitude.isModified() or longitude.isModified()):
@@ -1014,13 +972,9 @@ class FocusWindow(QMainWindow):
                 self.notice.setText("Введите широту от −90 до 90 и долготу от −180 до 180.")
                 return
             data["location"] = {"latitude": lat, "longitude": lon}
-        self.apply_action.setEnabled(False)
-
         def finish(_updated, error):
             self.notice.setText(error or "Решение сохранено.")
-            if error and revision == self.detail_revision:
-                self.apply_action.setEnabled(True)
-            elif not error:
+            if not error:
                 self.refresh_incidents()
 
         self.api.request("PATCH", "/incidents/" + endpoint_id(incident_id), finish, data=data)
@@ -1245,7 +1199,7 @@ class FocusWindow(QMainWindow):
 
     def select_on_map(self, incident_id):
         self.tabs.setCurrentIndex(0)
-        for widget in (self.filter_group, self.filter_class, self.filter_status, self.filter_camera, self.filter_priority):
+        for widget in (self.filter_group, self.filter_class, self.filter_status):
             widget.blockSignals(True)
             widget.setCurrentIndex(0)
             widget.blockSignals(False)
