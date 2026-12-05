@@ -1031,6 +1031,14 @@ components:
             maxLength: 200
           - type: 'null'
           title: Area
+        address:
+          anyOf:
+          - type: string
+            maxLength: 300
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f]+$
+          - type: 'null'
+          title: Address
         location:
           anyOf:
           - $ref: '#/components/schemas/Geo'
@@ -1068,6 +1076,14 @@ components:
           - type: boolean
           - type: 'null'
           title: Monitoring
+        address:
+          anyOf:
+          - type: string
+            maxLength: 300
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f]+$
+          - type: 'null'
+          title: Address
       additionalProperties: false
       type: object
       title: CameraPatch
@@ -1093,6 +1109,14 @@ components:
             maxLength: 200
           - type: 'null'
           title: Area
+        address:
+          anyOf:
+          - type: string
+            maxLength: 300
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f]+$
+          - type: 'null'
+          title: Address
         interval_seconds:
           type: integer
           maximum: 3600.0
@@ -1491,7 +1515,7 @@ components:
         app_version:
           type: string
           title: App Version
-          default: 0.3.4
+          default: 6.0.0
         api_version:
           type: string
           title: Api Version
@@ -1499,7 +1523,7 @@ components:
         schema_version:
           type: integer
           title: Schema Version
-          default: 3
+          default: 4
         model_version:
           anyOf:
           - type: string
@@ -1556,6 +1580,11 @@ components:
             - operator
           - type: 'null'
           title: Location Source
+        address:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Address
         service:
           anyOf:
           - type: string
@@ -1759,6 +1788,11 @@ components:
             - operator
           - type: 'null'
           title: Location Source
+        address:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Address
         service:
           anyOf:
           - type: string

@@ -1,4 +1,4 @@
-#ifndef BuildDir
+﻿#ifndef BuildDir
   #error BuildDir is required
 #endif
 #ifndef AppVersion
@@ -65,6 +65,7 @@ Name: "{autoprograms}\Focus Vision Preview"; Filename: "{app}\Focus.exe"; Workin
 Name: "{autoprograms}\Focus Workstation Preview"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
 #else
 Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
+Name: "{autoprograms}\Focus Демо"; Filename: "{app}\Focus.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Check: RegisterInstall
 #endif
 
 [Code]

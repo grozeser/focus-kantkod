@@ -271,7 +271,11 @@ class Preview(QMainWindow):
                 lines.append(f"Внимание\n{warning['reason']}")
                 if warning.get("bbox_xyxy"):
                     boxes.append((warning["bbox_xyxy"], "#ffbf69"))
-            self.state.setText(STATUSES[result["frame_status"]])
+            state = result["frame_status"]
+            label = STATUSES[state]
+            if state == "insufficient_view" and result["findings"]:
+                label = "Обнаружены признаки · видимость ограничена"
+            self.state.setText(label)
             self.details.setPlainText("\n\n".join(lines))
             self.canvas.boxes = boxes
             self.canvas.update()

@@ -92,7 +92,7 @@ class CameraMonitor:
         before = self.store.camera(camera_id)
         if patch.monitoring and camera_id not in self.sources:
             raise StoreError(self.source_error(camera_id))
-        self.store.configure_camera(camera_id, patch.interval_seconds, patch.monitoring)
+        self.store.configure_camera(camera_id, patch)
         if patch.monitoring is False:
             if pending := self.requests.pop(camera_id, None):
                 self.results[pending].update(status="failed", error_code="capture_cancelled")

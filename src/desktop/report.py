@@ -156,7 +156,8 @@ def problem_places(incidents, cameras, bounds):
             f"{location['latitude']:.5f}, {location['longitude']:.5f}" if {"latitude", "longitude"} <= location.keys() else ""
         )
         deliveries = (row.get("dispatch") or {}).get("deliveries", ())
-        address = next((mail["place"] for mail in deliveries if mail.get("place")), "")
+        address = (next((mail["place"] for mail in deliveries if mail.get("place")), "")
+                   or row.get("address") or camera.get("address"))
         area = row.get("site_name") or camera.get("area")
         title = address or area or coordinates or camera.get("name") or "Место не указано"
         key = row.get("site_id") or address or area or coordinates or camera_id or incident_id

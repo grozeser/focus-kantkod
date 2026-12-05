@@ -603,3 +603,89 @@ def test_contract_matches_api_and_examples(tmp_path):
         VisionResult.model_validate_json((directory / (name + ".json")).read_text(encoding="utf-8"))
     for example in json.loads((directory / "jobs.json").read_text(encoding="utf-8")):
         Job.model_validate(example)
+
+
+def test_camera_registry_binds_imports_and_keeps_manual_address_after_restart(tmp_path, payload, monkeypatch):
+    monkeypatch.delenv("FOCUS_SMTP_HOST", raising=False)
+    profile = tmp_path / "registry"
+    profile.mkdir()
+    (profile / "camera-registry.csv").write_text(
+        "id,name,address,latitude,longitude\n1000,Камера архива,Учебная улица 1,,\n"
+        "2000,Камера с координатами,,54.71,20.51\n", encoding="utf-8-sig",
+    )
+    image = payload / "demo" / "02-flooding.png"
+    upload_file = {"file": ("1000_2026_12_05_12_00_00.png", image.read_bytes(), "image/png")}
+    endpoint = API + "/cameras/1000"
+
+    def app():
+        return TestClient(create_app(profile, payload, "integration-token", mock=True, direct_mail=True),
+                          headers=HEADERS)
+
+    with app() as api:
+        cameras = {row["id"]: row for row in api.get(API + "/cameras").json()}
+        assert cameras["1000"]["location"] is None and cameras["1000"]["address"] == "Учебная улица 1"
+        assert cameras["2000"]["address"] is None and cameras["2000"]["location"]["latitude"] == 54.71
+        explicit = api.post(API + "/frames", files=upload_file, data={"camera_id": "2000"}).json()["id"]
+        assert api.get(API + f"/frames/{explicit}").json()["camera_id"] == "2000"
+        auto = api.post(API + "/frames", files=upload_file).json()["id"]
+        assert api.get(API + f"/frames/{auto}").json()["camera_id"] == "1000"
+        assert wait_job(api, submit(api, auto))["status"] == "done"
+        incident, = api.get(API + "/incidents").json()
+        detail = API + f"/incidents/{incident['id']}"
+        assert incident["address"] == "Учебная улица 1"
+        assert api.patch(endpoint, json={"address": "  Учебный проезд 2  "}).json()["address"] == "Учебный проезд 2"
+        assert api.get(detail).json()["address"] == "Учебный проезд 2"
+        mail, = api.get(API + "/mail").json()
+        assert mail["place"] == "Учебный проезд 2"
+
+    with app() as api:
+        assert api.get(detail).json()["address"] == "Учебный проезд 2"
+        assert api.patch(endpoint, json={"address": None}).json()["address"] is None
+
+    with app() as api:
+        assert api.get(detail).json()["address"] is None
+        mail, = api.get(API + "/mail").json()
+        assert mail["place"] == "Камера архива"
+
+
+def test_service_address_overrides_zone_and_real_dispatch_waits_for_address(tmp_path, payload, monkeypatch):
+    from src.backend.dispatch import Dispatch
+    from src.backend.models import CameraPatch, IncidentPatch
+
+    profile = tmp_path / "address-guard"
+    profile.mkdir()
+    (profile / "cameras.json").write_text(json.dumps([
+        {"id": "no-address", "name": "Камера без адреса", "area": "Только район"},
+        {"id": "zone", "name": "Камера участка", "address": "Адрес камеры",
+         "zones": {"road": [0, 0, 128, 88]}, "zone_places": {"road": {
+             "address": "Адрес зоны", "location": {"latitude": 54.71, "longitude": 20.51},
+         }}},
+    ]), encoding="utf-8")
+    with client(profile, payload) as api:
+        for key in ("no-address", "zone"):
+            assert wait_job(api, submit(api, upload(api, payload, "02-flooding", camera=key)))["status"] == "done"
+        incidents = {row["camera_id"]: row for row in api.get(API + "/incidents").json()}
+        assert incidents["zone"]["address"] == "Адрес зоны"
+        assert incidents["zone"]["location"] == {"latitude": 54.71, "longitude": 20.51}
+
+    store = Store(profile)
+    store.require_confirmation = True
+    store.dispatch_route = lambda key, kind: [
+        ("Служба", "Проверить участок", 10, "service@example.invalid",
+         "Адрес маршрута" if key == "zone" else None, None, None)
+    ]
+    for incident in incidents.values():
+        store.patch_incident(incident["id"], IncidentPatch(action="confirm"))
+
+    monkeypatch.setenv("FOCUS_SMTP_HOST", "127.0.0.1")
+    monkeypatch.setenv("FOCUS_SMTP_FROM", "focus@example.invalid")
+    dispatch = Dispatch(store, payload, mock=False)
+    row, = store.due_deliveries(require_address=dispatch.require_address)
+    assert row["camera_id"] == "zone" and row["resolved_address"] == "Адрес маршрута"
+    assert "Место: Адрес маршрута" in dispatch.report(row, attach=False).get_content()
+    pending = next(item for item in store.mailbox() if item["camera_id"] == "no-address")
+    assert dispatch.mail_view(pending)["issue"] == "Уточнить адрес происшествия"
+    with pytest.raises(ValueError, match="address is required"):
+        dispatch.send(pending)
+    store.configure_camera("no-address", CameraPatch(address="Подтверждённый адрес"))
+    assert len(store.due_deliveries(require_address=dispatch.require_address)) == 2

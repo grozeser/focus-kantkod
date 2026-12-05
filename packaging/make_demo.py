@@ -128,6 +128,7 @@ def make_demo(target: Path, *, include_controls=True):
                                     if poor else []}})
     (target / "expected.json").write_text(json.dumps(fixtures, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     cameras = [{"id": "demo-1", "name": "Демо · контрольная камера",
+                "address": "Учебный проезд, 1 (условный адрес)",
                 "location": {"latitude": 54.7104, "longitude": 20.4522},
                 "area": "Демо-участок, Калининград (условный адрес)"}]
     cameras.append({"id": "demo-unmapped", "name": "Демо · неизвестный владелец",

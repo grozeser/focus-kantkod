@@ -25,6 +25,7 @@ from src.vision.adapter import AnalysisError as VisionAnalysisError
 from src.vision.agents import DEFAULT_AGENTS
 from src.vision.catalog import ACTIVE_FAMILIES
 
+from .camera_registry import merge_registry, read_camera_registry
 from .capture import CameraMonitor, RtspDecoder, valid_rtsp
 from .check_plan import AnalysisPlanner
 from .dispatch import Dispatch
@@ -191,6 +192,8 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
     monitor = CameraMonitor(store, RtspDecoder(ffmpeg or bundled_decoder), image_dimensions)
     planner = AnalysisPlanner(mock=mock)
     configured = {}
+    camera_sources = {}
+    registry = {}
     priority_cameras = []
     dispatch = None
 
@@ -212,11 +215,19 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
             if not cameras_path.is_file() and mock:
                 cameras_path = payload / "demo" / "cameras.json"
             try:
-                cameras = TypeAdapter(list[Camera]).validate_python(
+                original_cameras = TypeAdapter(list[Camera]).validate_python(
                     read_json(cameras_path) if cameras_path.is_file() else []
                 )
             except (ValidationError, OSError, ValueError):
                 raise RuntimeError("Invalid cameras.json") from None
+            try:
+                registry.clear()
+                registry.update(read_camera_registry(data_dir / "camera-registry.csv"))
+            except (ValidationError, OSError, ValueError) as error:
+                raise RuntimeError("Invalid camera-registry.csv") from error
+            camera_sources.clear()
+            camera_sources.update((camera.id, camera) for camera in original_cameras)
+            cameras = merge_registry(original_cameras, registry)
             monitor.load_sources(cameras)
             store.initialize(cameras)
             if mock and seed_demo and not (data_dir / ".defense-demo").exists():
@@ -322,7 +333,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
         values.update(name=name, agents=agents)
         camera = Camera(id=uuid4().hex, conditional_checks=True, weather_location=request.location, **values)
         rows = []
-        for item in (*configured.values(), camera):
+        for item in (*camera_sources.values(), camera):
             raw = item.model_dump(mode="json", exclude_none=True)
             if item.rtsp_url:
                 raw["rtsp_url"] = item.rtsp_url.get_secret_value()
@@ -341,6 +352,7 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
             target.unlink(missing_ok=True)
         store.add_camera(camera)
         configured[camera.id] = camera
+        camera_sources[camera.id] = camera
         monitor.load_sources([camera])
         if agents.intersection(EMERGENCY_CLASSES):
             priority_cameras.append(camera.id)
@@ -379,6 +391,9 @@ def create_app(data_dir: Path, payload: Path, token: str, *, mock=False, analysi
                      camera_id: Annotated[str | None, Form(max_length=100)] = None,
                      captured_at: Annotated[AwareDatetime | None, Form()] = None):
         name = PureWindowsPath(file.filename or "frame").name[:250]
+        prefix, separator, _ = name.partition("_")
+        if camera_id is None and separator and prefix.isascii() and prefix.isdecimal() and prefix in registry:
+            camera_id = prefix
         with tempfile.NamedTemporaryFile(dir=store.frames, suffix=".part", delete=False) as target:
             staged = Path(target.name)
         try:

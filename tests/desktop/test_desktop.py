@@ -272,6 +272,18 @@ class DesktopTests(unittest.TestCase):
             for item in view.scene().items()
         ))
 
+    def test_import_result_keeps_findings_with_limited_visibility(self):
+        window = FocusWindow(self.demo, "", demo=False)
+        self.addCleanup(window.close)
+        window.add_files([str(Path(self.directory.name) / "sample-1.png")])
+        row = window.import_list.currentItem()
+        finding = {"class_id": "flooding", "bbox_xyxy": [11, 23, 86, 97]}
+        window.finish_frame(row, {"frame_status": "insufficient_view", "findings": [finding]}, None)
+        self.assertEqual(row.data(ROLE)["findings"], [finding])
+        self.assertEqual(window.import_info.text(), "Обнаружены признаки · видимость ограничена")
+        window.finish_frame(row, {"frame_status": "insufficient_view", "findings": []}, None)
+        self.assertEqual(window.import_info.text(), "Недостаточно видно")
+
     def test_window_opens_card_after_import(self):
         window = FocusWindow(self.demo, "", demo=True)
         self.addCleanup(window.close)

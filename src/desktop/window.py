@@ -306,7 +306,7 @@ class FocusWindow(QMainWindow):
         self.report = HotspotReport()
         self.tabs.addTab(self.report, "Проблемные места")
         if not self.demo:
-            self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents)
+            self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_data)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
         self.settings_panel = SettingsPanel(profile)
         self.tabs.addTab(self.settings_panel, "Настройки")
@@ -691,7 +691,8 @@ class FocusWindow(QMainWindow):
         dispatch = incident.get("dispatch") or {}
         places = dict.fromkeys(mail["place"] for mail in dispatch.get("deliveries", ()) if mail.get("place"))
         camera = self.cameras.get(str(incident.get("camera_id")), {})
-        return ", ".join(places) or incident.get("site_name") or camera.get("area") or "Не указан"
+        return (", ".join(places) or incident.get("address") or camera.get("address") or incident.get("site_name")
+                or camera.get("name") or incident.get("camera_id") or "Не указан")
 
     def play_scenario(self):
         def finish(_result, error):
@@ -1219,9 +1220,12 @@ class FocusWindow(QMainWindow):
         }
         if state not in labels and not error:
             error = "Сервер не указал результат кадра."
-        record["state"] = "failed" if error else "done"
-        record["note"] = error or ("Демонстрационный ответ · " if self.demo else "") + labels.get(state, "")
         record["findings"] = (result or {}).get("findings", [])
+        summary = labels.get(state, "")
+        if state == "insufficient_view" and record["findings"]:
+            summary = "Обнаружены признаки · видимость ограничена"
+        record["state"] = "failed" if error else "done"
+        record["note"] = error or ("Демонстрационный ответ · " if self.demo else "") + summary
         row.setData(ROLE, record)
         row.setText(f'{Path(record["path"]).name}\n{record["note"]}')
         if self.import_list.currentItem() == row:

@@ -11,7 +11,7 @@ from src.image_geometry import box_iou as iou
 from src.vision.catalog import ACTIVE_FAMILIES, SCENARIOS, incident_scenario
 
 from .models import (
-    EMERGENCY_CLASSES, SCHEMA_VERSION, Camera, IncidentPatch, ReviewPatch, Status, VisionResult,
+    EMERGENCY_CLASSES, SCHEMA_VERSION, Camera, CameraPatch, IncidentPatch, ReviewPatch, Status, VisionResult,
     VisionWarning, utc_now,
 )
 
@@ -130,6 +130,20 @@ UPDATE dispatch_mail SET processed_at=(SELECT processed_at FROM dispatch_ticket 
        finished_at=(SELECT completed_at FROM dispatch_ticket WHERE incident_id=dispatch_mail.incident_id);
 """
 
+MIGRATION_4 = """
+ALTER TABLE camera ADD COLUMN address TEXT;
+ALTER TABLE camera ADD COLUMN address_override TEXT;
+ALTER TABLE camera ADD COLUMN address_edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE camera ADD COLUMN zone_places TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE finding ADD COLUMN zone_id TEXT;
+"""
+
+CAMERA_ADDRESS = "CASE WHEN c.address_edited THEN c.address_override ELSE c.address END"
+ZONE_ADDRESS = """(SELECT json_extract(zone.value, '$.address') FROM json_each(c.zone_places) zone
+                   WHERE zone.key={zone_column})"""
+MAIL_ADDRESS = f"""coalesce(nullif(trim(m.place), ''),
+                            {ZONE_ADDRESS.format(zone_column='f.zone_id')}, {CAMERA_ADDRESS})"""
+
 TRANSITIONS = {
     "confirm": ({Status.review}, Status.confirmed),
     "reject": ({Status.review, Status.confirmed}, Status.rejected),
@@ -160,6 +174,20 @@ def require(row, error="not_found"):
 def relative_bbox(box, width, height):
     left, top, right, bottom = box
     return left / width, top / height, right / width, bottom / height
+
+
+def finding_zone(finding, zones):
+    if finding.zone_id or not zones:
+        return finding.zone_id
+    left, top, right, bottom = finding.bbox_xyxy
+    x, y = (left + right) / 2, (top + bottom) / 2
+    matches = []
+    for name, box in json.loads(zones).items():
+        if not isinstance(box, list) or len(box) != 4 or not all(type(value) in (int, float) for value in box):
+            continue
+        if box[0] <= x < box[2] and box[1] <= y < box[3]:
+            matches.append(name)
+    return matches[0] if len(matches) == 1 else None
 
 
 def frame_view(row):
@@ -196,30 +224,42 @@ class Store:
         self.frames.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.database)) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, SCHEMA_VERSION):
+            if not 0 <= version <= SCHEMA_VERSION:
                 raise RuntimeError(f"Unsupported schema version {version}")
             db.execute("PRAGMA journal_mode = WAL")
-            migration = (MIGRATION_2 if version < 2 else "") + (MIGRATION_3 if version < 3 else "")
+            migration = "".join(sql for target, sql in ((2, MIGRATION_2), (3, MIGRATION_3), (4, MIGRATION_4))
+                                if version < target)
             db.executescript(
                 f"BEGIN IMMEDIATE;\n{SCHEMA}\n{migration}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
             )
         with self.connect(write=True) as db:
+            # Keep camera IDs and manual overrides for historic incidents after a registry entry is removed.
+            db.execute("UPDATE camera SET address=NULL, zone_places='{}'")
             db.executemany(
-                """INSERT INTO camera(id, name, location, area, zones, interval_seconds)
-                   VALUES (?, ?, ?, ?, ?, ?)
+                """INSERT INTO camera(id, name, location, area, zones, interval_seconds, address, zone_places)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(id) DO UPDATE SET name=excluded.name, location=excluded.location,
-                       area=excluded.area, zones=excluded.zones""",
-                [(c.id, c.name, c.location.model_dump_json() if c.location else None, c.area,
-                  json.dumps(c.zones), c.interval_seconds) for c in cameras],
+                       area=excluded.area, zones=excluded.zones, address=excluded.address,
+                       zone_places=excluded.zone_places""",
+                [self._camera_values(camera) for camera in cameras],
             )
             db.execute("UPDATE camera SET connection_status='idle', error_code=NULL")
             db.execute("""UPDATE job SET status='failed', error_code='analysis_interrupted'
                           WHERE status='running'""")
 
     @staticmethod
+    def _camera_values(camera):
+        return (camera.id, camera.name, camera.location.model_dump_json() if camera.location else None,
+                camera.area, json.dumps(camera.zones), camera.interval_seconds, camera.address,
+                json.dumps(camera.model_dump(mode="json")["zone_places"]))
+
+    @staticmethod
     def camera_view(row):
         data = {**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
-        data.pop("zones", None)
+        if data.pop("address_edited"):
+            data["address"] = data["address_override"]
+        for name in ("address_override", "zones", "zone_places"):
+            data.pop(name)
         return data
 
     def cameras(self):
@@ -241,21 +281,24 @@ class Store:
     def add_camera(self, camera):
         with self.connect(write=True) as db:
             db.execute(
-                "INSERT INTO camera(id, name, location, area, zones, interval_seconds) VALUES (?, ?, ?, ?, ?, ?)",
-                (camera.id, camera.name, camera.location.model_dump_json() if camera.location else None,
-                 camera.area, json.dumps(camera.zones), camera.interval_seconds),
+                """INSERT INTO camera(id, name, location, area, zones, interval_seconds, address, zone_places)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                self._camera_values(camera),
             )
 
     def camera(self, camera_id):
         with self.connect() as db:
             return self.camera_view(require(db.execute(CAMERA_QUERY + " WHERE id=?", (camera_id,)).fetchone()))
 
-    def configure_camera(self, camera_id, interval, monitoring):
+    def configure_camera(self, camera_id, patch: CameraPatch):
+        update_address = "address" in patch.model_fields_set
         with self.connect(write=True) as db:
             row = db.execute(
                 """UPDATE camera SET interval_seconds=coalesce(?, interval_seconds),
-                   monitoring=coalesce(?, monitoring) WHERE id=? RETURNING *""",
-                (interval, monitoring, camera_id),
+                   monitoring=coalesce(?, monitoring),
+                   address_override=CASE WHEN ? THEN ? ELSE address_override END,
+                   address_edited=address_edited OR ? WHERE id=? RETURNING *""",
+                (patch.interval_seconds, patch.monitoring, update_address, patch.address, update_address, camera_id),
             ).fetchone()
             return self.camera_view(require(row))
 
@@ -457,9 +500,9 @@ class Store:
             incident_id = None
             if change.action == "create_incident":
                 finding_id = str(uuid4())
-                db.execute("INSERT INTO finding VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)",
+                db.execute("INSERT INTO finding VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?)",
                            (finding_id, item["frame_id"], item["job_id"], change.class_id,
-                            item["bbox"] or "null", item["reason"], item["last_seen"]))
+                            item["bbox"] or "null", item["reason"], item["last_seen"], item["zone_id"]))
                 incident_id = self._new_incident(db, finding_id, item["camera_id"], change.class_id)
                 previous = self._summary(db, incident_id)
                 db.execute("UPDATE incident SET status='confirmed', evidence_finding_id=? WHERE id=?",
@@ -476,11 +519,11 @@ class Store:
     def _record_finding(self, db, frame, finding, *, related_incident=None):
         finding_id = str(uuid4())
         observed = self._observed(frame)
-        db.execute("INSERT INTO finding VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        db.execute("INSERT INTO finding VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (finding_id, frame["id"], frame["job_id"], finding.class_id,
                     json.dumps(finding.bbox_xyxy), finding.state,
                     f"{SCENARIOS[finding.scenario_id].title}. {finding.evidence}" if finding.scenario_id else finding.evidence,
-                    observed))
+                    observed, finding_zone(finding, frame["zones"])))
         if related_incident:
             if not db.execute(
                 """SELECT 1 FROM incident_finding l JOIN finding f ON f.id=l.finding_id
@@ -563,8 +606,12 @@ class Store:
 
     def _new_incident(self, db, finding_id, camera_id, class_id, *, related=None):
         incident_id = str(uuid4())
-        camera = db.execute("SELECT location FROM camera WHERE id=?", (camera_id,)).fetchone()
-        location = camera["location"] if camera else None
+        camera = db.execute("SELECT location, zone_places FROM camera WHERE id=?", (camera_id,)).fetchone()
+        location = None
+        if camera:
+            zone_id = db.execute("SELECT zone_id FROM finding WHERE id=?", (finding_id,)).fetchone()["zone_id"]
+            zone_location = json.loads(camera["zone_places"]).get(zone_id, {}).get("location")
+            location = json.dumps(zone_location) if zone_location else camera["location"]
         db.execute("INSERT INTO incident VALUES (?, ?, ?, 'review', ?, ?, NULL, NULL)",
                    (incident_id, camera_id, class_id, location, "camera" if location else None))
         if related:
@@ -598,6 +645,7 @@ class Store:
     def _summaries(self, db, where, values):
         rows = db.execute(
             f"""SELECT i.*, min(f.observed_at) AS first_seen, max(f.observed_at) AS last_seen,
+                       coalesce({ZONE_ADDRESS.format(zone_column='source.zone_id')}, {CAMERA_ADDRESS}) AS address,
                        (SELECT e.at FROM incident_event e WHERE e.incident_id=i.id
                         AND e.action IN ('created', 'split_in') ORDER BY e.id LIMIT 1) AS registered_at,
                        coalesce((SELECT saved.evidence FROM finding saved WHERE saved.id=i.evidence_finding_id),
@@ -608,6 +656,12 @@ class Store:
                        count(DISTINCT f.frame_id) AS observations
                 FROM incident i JOIN incident_finding l ON l.incident_id=i.id
                 JOIN finding f ON f.id=l.finding_id
+                LEFT JOIN camera c ON c.id=i.camera_id
+                LEFT JOIN finding source ON source.id=coalesce(i.evidence_finding_id, (
+                    SELECT candidate.id FROM incident_finding link JOIN finding candidate ON candidate.id=link.finding_id
+                    WHERE link.incident_id=i.id
+                    ORDER BY (candidate.state='detected') DESC, candidate.observed_at, candidate.id LIMIT 1
+                ))
                 WHERE {where} GROUP BY i.id ORDER BY last_seen DESC, i.id""", values)
         items = [{**dict(row), "location": json.loads(row["location"]) if row["location"] else None}
                  for row in rows]
@@ -655,11 +709,12 @@ class Store:
         return {"phase": phase, "deliveries": deliveries, "processed_at": ticket["processed_at"],
                 "completed_at": ticket["completed_at"], "note": ticket["note"]}
 
-    def due_deliveries(self):
+    def due_deliveries(self, *, require_address=False):
+        addressed = f"AND {MAIL_ADDRESS} IS NOT NULL" if require_address else ""
         with self.connect() as db:
             return self._mail_rows(db, f"""{ACTIVE_INCIDENTS}
                                           AND m.sent_at IS NULL AND m.replaced_at IS NULL AND m.delivery_error=0
-                                          AND (m.retry_at IS NULL OR m.retry_at<=?)""", (utc_now(),), limit=8,
+                                          AND (m.retry_at IS NULL OR m.retry_at<=?) {addressed}""", (utc_now(),), limit=8,
                                    oldest_first=True)
 
     @staticmethod
@@ -667,7 +722,8 @@ class Store:
         order = "m.rowid" if oldest_first else "f.observed_at DESC, m.rowid DESC"
         return db.execute(
             f"""SELECT m.*, t.incident_id AS ticket_id, t.completed_at, t.control_issue, t.note,
-                       i.class_id, i.location, i.camera_id, c.name AS camera_name, c.area,
+                       i.class_id, i.location, i.camera_id, c.name AS camera_name,
+                       {MAIL_ADDRESS} AS resolved_address,
                        f.evidence, f.bbox, f.observed_at, frame.storage_name, frame.id AS photo_id,
                        (SELECT a.frame_id FROM incident_attachment a WHERE a.incident_id=i.id
                         AND a.kind='after' ORDER BY a.id DESC LIMIT 1) AS after_frame_id,
@@ -694,13 +750,14 @@ class Store:
             replies = db.execute("SELECT * FROM dispatch_reply WHERE mail_id=? ORDER BY id", (mail_id,))
             return row, list(replies)
 
-    def reminders_due(self):
+    def reminders_due(self, *, require_address=False):
+        addressed = f"AND {MAIL_ADDRESS} IS NOT NULL" if require_address else ""
         with self.connect() as db:
             return self._mail_rows(db, f"""{ACTIVE_INCIDENTS}
                                           AND m.replaced_at IS NULL AND t.completed_at IS NULL AND m.processed_at IS NULL
                                           AND m.sent_at IS NOT NULL AND m.reminder_at IS NULL
                                           AND m.reply_minutes IS NOT NULL
-                                          AND (julianday(?) - julianday(m.sent_at))*1440 >= m.reply_minutes""",
+                                          AND (julianday(?) - julianday(m.sent_at))*1440 >= m.reply_minutes {addressed}""",
                                    (utc_now(),), limit=8)
 
     def reminder_result(self, mail_id, *, failed=False):

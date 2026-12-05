@@ -10,16 +10,18 @@ from email.message import EmailMessage
 from email.utils import parseaddr
 
 from PIL import Image, ImageDraw, ImageOps
+from pydantic import TypeAdapter
 
 from src.desktop.domain import CLASSES, priority, recommended_service
 
 from .check_policy import FLOOD_REPORT_SECONDS
-from .models import EMERGENCY_CLASSES, utc_now
+from .models import EMERGENCY_CLASSES, StreetAddress, utc_now
 from .store import StoreError
 
 
 CITY_TIME = timezone(timedelta(hours=2))
 TEST_ADDRESS = "focus-test@example.invalid"
+PLACE_ADDRESS = TypeAdapter(StreetAddress)
 DEMO_ROUTES = {
     "open_manhole": [
         ("МКУ «ГДСР»", "Обозначить и при необходимости оградить опасный участок", 120),
@@ -68,6 +70,8 @@ class Dispatch:
                 raise ValueError("Dispatch routes must be lists")
             for entry in route_list:
                 address(entry["email"])
+                if entry.get("place") is not None:
+                    entry["place"] = PLACE_ADDRESS.validate_python(entry["place"])
                 if not all(isinstance(entry[name], str) and entry[name].strip() for name in ("service", "task")):
                     raise ValueError("Dispatch route needs a service and a task")
                 for field in ("minutes", "reply_minutes"):
@@ -90,6 +94,10 @@ class Dispatch:
         matched = self.configured_route(f"{camera_id}:{kind}")
         return matched or (self.configured_route(f"emergency:{kind}") if kind in EMERGENCY_CLASSES else [])
 
+    @property
+    def require_address(self):
+        return bool(self.host and not self.mock)
+
     def options(self, incident):
         kind, camera = incident["class_id"], incident["camera_id"]
         if self.mock:
@@ -111,6 +119,8 @@ class Dispatch:
                 issue = "Уточнить службу"
             elif row["delivery_error"]:
                 issue = "Ошибка доставки"
+            elif self.require_address and not sent and not row["resolved_address"]:
+                issue = "Уточнить адрес происшествия"
             elif row["last_action"] == "wrong_route":
                 issue = "Служба вернула заявку"
             elif row["class_id"] in EMERGENCY_CLASSES:
@@ -138,7 +148,8 @@ class Dispatch:
             "id": row["id"] or row["ticket_id"], "delivery_id": row["id"], "incident_id": row["ticket_id"],
             "class_id": row["class_id"], "priority": priority({"class_id": row["class_id"]})[0],
             "service": row["service"], "recipient": row["recipient"], "task": row["task"], "state": state,
-            "place": row["place"] or row["area"], "camera": row["camera_name"] or row["camera_id"],
+            "place": row["resolved_address"] or row["camera_name"] or row["camera_id"],
+            "camera": row["camera_name"] or row["camera_id"],
             "observed_at": row["observed_at"], "sent_at": row["sent_at"],
             "deadline": deadline.isoformat() if deadline else None, "finished_at": row["finished_at"],
             "completed_at": row["completed_at"], "last_reply": row["last_reply"], "issue": issue,
@@ -156,7 +167,7 @@ class Dispatch:
         kind = CLASSES[row["class_id"]]
         code = row["incident_id"][:8].upper()
         observed = datetime.fromisoformat(row["observed_at"]).astimezone(CITY_TIME)
-        place = row["place"] or row["area"] or "Адрес объекта не задан"
+        place = row["resolved_address"] or row["camera_name"] or row["camera_id"] or "Адрес не указан"
         location = json.loads(row["location"]) if row["location"] else None
         point = (f'https://yandex.ru/maps/?pt={location["longitude"]},{location["latitude"]}&z=18'
                  if location else "Координаты не заданы")
@@ -174,7 +185,7 @@ class Dispatch:
         mail.set_content("\n".join((
             f"Заявка №{code} ({row['incident_id']})", f"Проблема: {kind}", f"Служба: {row['service']}",
             f"Задача: {row['task']}", f"Обнаружено: {observed:%d.%m.%Y %H:%M:%S} (Калининград)",
-            f"Место: {place}", f"Карта (точка камеры): {point}",
+            f"Место: {place}", f"Координаты: {point}",
             f"Камера: {row['camera_name'] or row['camera_id'] or 'не указана'}",
             f"Описание: {row['evidence']}", f"Срок: {deadline}",
         )))
@@ -204,6 +215,8 @@ class Dispatch:
         return mail
 
     def send(self, row, *, reminder=False):
+        if self.require_address and not row["resolved_address"]:
+            raise ValueError("A verified service, zone or camera address is required for SMTP delivery")
         mail = self.report(row)
         if reminder:
             original_id = mail["Message-ID"]
@@ -234,7 +247,7 @@ class Dispatch:
 
     async def run(self, monitor):
         while True:
-            for row in self.store.due_deliveries():
+            for row in self.store.due_deliveries(require_address=self.require_address):
                 try:
                     await asyncio.to_thread(self.send, row)
                 except smtplib.SMTPResponseException as error:
@@ -246,7 +259,7 @@ class Dispatch:
                     self.store.delivery_retry(row["id"])
                 else:
                     self.store.delivery_sent(row["id"])
-            for row in self.store.reminders_due():
+            for row in self.store.reminders_due(require_address=self.require_address):
                 try:
                     await asyncio.to_thread(self.send, row, reminder=True)
                 except (OSError, ValueError, smtplib.SMTPException):

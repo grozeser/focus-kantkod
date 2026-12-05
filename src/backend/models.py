@@ -3,15 +3,17 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictInt, StringConstraints, model_validator
 
 API_VERSION = "0.2.0"
-APP_VERSION = "0.3.4"
-SCHEMA_VERSION = 3
+APP_VERSION = "6.0.0"
+SCHEMA_VERSION = 4
 EMERGENCY_CLASSES = frozenset({"fire_smoke", "hanging_wire", "possible_serious_injury"})
 Interval = Annotated[int, Field(ge=1, le=3600)]
 Box = tuple[StrictInt, StrictInt, StrictInt, StrictInt]
 Zone = Annotated[str, Field(min_length=1, max_length=100)]
+StreetAddress = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300,
+                                                pattern=r"^[^\x00-\x1f\x7f]+$")]
 Reason = Literal["insufficient_view", "dark", "blurred", "obstructed", "distant", "uncertain_object"]
 
 
@@ -69,6 +71,12 @@ class CameraView(Input):
     name: Annotated[str, Field(min_length=1, max_length=200)]
     location: Geo | None = None
     area: Annotated[str, Field(max_length=200)] | None = None
+    address: StreetAddress | None = None
+
+
+class ZonePlace(Input):
+    address: StreetAddress | None = None
+    location: Geo | None = None
 
 
 class AgentSchedule(Input):
@@ -80,6 +88,7 @@ class AgentSchedule(Input):
 
 class Camera(CameraView):
     zones: dict = Field(default_factory=dict)
+    zone_places: dict[Zone, ZonePlace] = Field(default_factory=dict)
     agents: Annotated[frozenset[ClassId], Field(min_length=1)] | None = None
     scheduled_agents: dict[ClassId, AgentSchedule] = Field(default_factory=dict)
     utc_offset_hours: Annotated[int, Field(ge=-12, le=14)] = 2
@@ -93,6 +102,8 @@ class Camera(CameraView):
 
     @model_validator(mode="after")
     def check_zone_agents(self):
+        if self.zone_places.keys() - self.zones.keys():
+            raise ValueError("zone_places must reference configured zones")
         if set(self.zone_agents) - set(self.zones):
             raise ValueError("zone_agents must reference configured zones")
         if self.agents is not None and any(not agents <= self.agents for agents in self.zone_agents.values()):
@@ -124,11 +135,14 @@ class CameraState(CameraView):
 class CameraPatch(Input):
     interval_seconds: Interval | None = None
     monitoring: bool | None = None
+    address: StreetAddress | None = None
 
     @model_validator(mode="after")
     def require_change(self):
-        if not self.model_fields_set or any(getattr(self, field) is None for field in self.model_fields_set):
-            raise ValueError("one or more non-null settings are required")
+        if not self.model_fields_set or any(
+            getattr(self, field) is None for field in self.model_fields_set - {"address"}
+        ):
+            raise ValueError("provide an address (null clears it) or a non-null camera setting")
         return self
 
 
@@ -137,6 +151,7 @@ class CameraCreate(Input):
     rtsp_url: SecretStr
     interval_seconds: Interval = 30
     area: Annotated[str, Field(max_length=200)] | None = None
+    address: StreetAddress | None = None
     location: Geo | None = None
     agents: frozenset[ClassId] = frozenset({ClassId.flooding, ClassId.road_ice, ClassId.fallen_tree,
                                           ClassId.hanging_wire, ClassId.pole_damage, ClassId.wind_damage})
@@ -292,6 +307,7 @@ class IncidentSummary(BaseModel):
     status: Status
     location: Geo | None
     location_source: Literal["camera", "operator"] | None
+    address: str | None = None
     service: str | None
     first_seen: AwareDatetime
     last_seen: AwareDatetime

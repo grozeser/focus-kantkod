@@ -4,7 +4,8 @@ from urllib.parse import quote
 from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt
 from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton, QSpinBox,
+    QVBoxLayout, QWidget,
 )
 
 from .api import russian_caption
@@ -46,6 +47,8 @@ class Monitoring(QWidget):
         self.interval.setAccessibleName("Интервал снимков камеры")
         self.save_interval = QPushButton("Задать интервал")
         self.save_interval.clicked.connect(self.change_interval)
+        self.edit_address = QPushButton("Изменить адрес камеры")
+        self.edit_address.clicked.connect(self.change_address)
         refresh = QPushButton("Обновить")
         refresh.clicked.connect(self.refresh)
         self.process = QPushButton("Отметить проверенным")
@@ -59,6 +62,7 @@ class Monitoring(QWidget):
         add_camera.clicked.connect(self.add_camera)
         layout.addWidget(add_camera)
         layout.addWidget(self.camera)
+        layout.addWidget(self.edit_address)
         camera_actions = QHBoxLayout()
         for button in (self.toggle, self.snapshot, self.interval, self.save_interval, refresh):
             camera_actions.addWidget(button)
@@ -89,7 +93,7 @@ class Monitoring(QWidget):
         form.addRow("Название", name)
         form.addRow("RTSP-адрес", address)
         form.addRow("Адрес участка", area)
-        form.addRow("Широта, долгота (для погоды и карты)", point)
+        form.addRow("Широта, долгота", point)
         scenario = QComboBox()
         storm = ["fallen_tree", "hanging_wire", "pole_damage", "wind_damage"]
         scenario.addItem("Все три категории", [*storm, "flooding", "road_ice"])
@@ -135,7 +139,7 @@ class Monitoring(QWidget):
                 field.setEnabled(False)
             self.api.request("POST", "/cameras", saved, data={
                 "name": name.text().strip(), "rtsp_url": address.text().strip(),
-                "area": area.text().strip() or None, "location": location, "agents": scenario.currentData(),
+                "address": area.text().strip() or None, "location": location, "agents": scenario.currentData(),
             })
 
         name.textChanged.connect(enable)
@@ -161,6 +165,7 @@ class Monitoring(QWidget):
         self.toggle.setEnabled(enabled)
         self.interval.setEnabled(enabled)
         self.save_interval.setEnabled(enabled)
+        self.edit_address.setEnabled(bool(item))
         if reset_interval:
             self.interval.setValue(item.get("interval_seconds", 30))
         self.toggle.setText("Остановить мониторинг" if item.get("monitoring") else "Включить мониторинг")
@@ -171,6 +176,8 @@ class Monitoring(QWidget):
             self.status.setText("Некорректный RTSP-адрес. Проверьте настройки этой камеры.")
         if enabled and (captured := city_time(item.get("last_frame_at"))):
             self.status.setText(f"{self.status.text()} · последний кадр {captured:%d.%m %H:%M}")
+        if item:
+            self.status.setText(self.status.text() + "\nАдрес: " + (item.get("address") or "не указан"))
         if item.get("image_quality") == "waiting":
             self.status.setText(self.status.text() + "\nОжидаем кадр с хорошей видимостью.")
         if item.get("conditional_checks"):
@@ -201,6 +208,25 @@ class Monitoring(QWidget):
         if key:
             self.api.request("PATCH", "/cameras/" + quote(key, safe=""), self.camera_action,
                              data={"interval_seconds": self.interval.value()})
+
+    def change_address(self):
+        key = self.camera.currentData()
+        if not key:
+            return
+        address, accepted = QInputDialog.getText(
+            self, "Адрес камеры", "Адрес наблюдаемого участка. Пустое поле удаляет адрес.",
+            text=self.cameras[key].get("address") or "",
+        )
+        if not accepted:
+            return
+
+        def saved(data, error):
+            self.camera_action(data, error)
+            if not error:
+                self.on_incidents()
+
+        self.api.request("PATCH", "/cameras/" + quote(key, safe=""), saved,
+                         data={"address": address.strip() or None})
 
     def toggle_camera(self):
         key = self.camera.currentData()
