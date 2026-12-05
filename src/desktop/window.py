@@ -26,7 +26,6 @@ from .report import HotspotReport, PeriodButton, fill_options, in_period
 from .monitoring import Monitoring
 from .settings import SettingsPanel
 from .theme import BRAND, DARK, LIGHT, STYLE, WORDMARK, FocusBackdrop, icon, load_font
-from .yandex_map import YandexMap
 
 
 ROLE = Qt.ItemDataRole.UserRole
@@ -177,7 +176,7 @@ class FramePreview(QGraphicsView):
 
 
 class FocusWindow(QMainWindow):
-    def __init__(self, api, maps_key, demo, *, profile=None, mail_demo=False):
+    def __init__(self, api, _maps_key, demo, *, profile=None, mail_demo=False):
         super().__init__()
         self.api = api
         self.demo = demo
@@ -197,7 +196,6 @@ class FocusWindow(QMainWindow):
         self.reload_incidents = False
         self.pending_imports = []
         self.active_path = None
-        self.map_opened = False
         self.backend_status = None
         load_font()
         self.setWindowTitle("Фокус · Городские заявки")
@@ -206,7 +204,7 @@ class FocusWindow(QMainWindow):
         self.setMinimumSize(900, 600)
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
-        self.build(maps_key, profile)
+        self.build(profile)
         self.detail_timer = QTimer(self)
         self.detail_timer.setInterval(1000)
         self.detail_timer.timeout.connect(self.update_incident_clocks)
@@ -223,7 +221,7 @@ class FocusWindow(QMainWindow):
         self.queue_timer.start(self.settings_panel.refresh.value() * 1000)
         self.settings_panel.refresh_changed.connect(self.set_refresh_interval)
 
-    def build(self, maps_key, profile):
+    def build(self, profile):
         content = FocusBackdrop()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(16, 14, 16, 12)
@@ -266,17 +264,11 @@ class FocusWindow(QMainWindow):
         self.tabs.addTab(self.build_queue(), "Инциденты")
         self.import_panel = self.build_import()
         self.tabs.addTab(self.import_panel, "Кадры")
-        self.mailbox = Mailbox(self.api, FramePreview(), self.decode_image, self.select_on_map, self.test_inbox,
+        self.mailbox = Mailbox(self.api, FramePreview(), self.decode_image, self.select_incident, self.test_inbox,
                                demo=self.mail_demo)
         self.tabs.addTab(self.mailbox, "Почта")
-        self.map_panel = YandexMap(maps_key, self)
-        self.tabs.addTab(self.map_panel, "Карта")
-        self.report = HotspotReport(lambda: self.tabs.setCurrentWidget(self.map_panel))
+        self.report = HotspotReport()
         self.tabs.addTab(self.report, "Проблемные места")
-        places_button = QPushButton("Проблемные места")
-        places_button.setIcon(icon("map-pin", DARK))
-        places_button.clicked.connect(lambda: self.tabs.setCurrentWidget(self.report))
-        self.map_panel.layout().insertWidget(1, places_button, 0, Qt.AlignmentFlag.AlignLeft)
         if not self.demo:
             self.monitor = Monitoring(self.api, FramePreview(), self.decode_image, self.refresh_incidents)
             self.tabs.addTab(self.monitor, "Камеры и проверка")
@@ -290,16 +282,13 @@ class FocusWindow(QMainWindow):
             button = QPushButton(label)
             button.clicked.connect(lambda _checked=False, widget=panel: self.tabs.setCurrentWidget(widget))
             tools.addRow(button)
-        for panel in (self.mailbox, self.map_panel, self.report, self.settings_panel):
+        for panel in (self.mailbox, self.report, self.settings_panel):
             panel.setObjectName("workspace")
         if not self.demo:
             self.monitor.setObjectName("workspace")
-        self.map_panel.set_online_enabled(self.settings_panel.online_map.isChecked())
-        self.settings_panel.map_changed.connect(self.map_panel.set_online_enabled)
         QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
         QShortcut(QKeySequence(QKeySequence.StandardKey.HelpContents), self, self.open_help)
         self.tabs.currentChanged.connect(self.open_tab)
-        self.map_panel.selected.connect(self.select_on_map)
         body = QHBoxLayout()
         body.setSpacing(9)
         body.addWidget(self.build_navigation())
@@ -321,7 +310,7 @@ class FocusWindow(QMainWindow):
         sections = {
             "Инциденты": ("Инциденты", "list-checks"),
             "Почта": ("Почта", "mail"),
-            "Карта": ("Карта", "map"),
+            "Проблемные места": ("Проблемные\nместа", "map-pin"),
             "Настройки": ("Настройки", "settings"),
         }
         self.navigation = QButtonGroup(rail)
@@ -359,9 +348,7 @@ class FocusWindow(QMainWindow):
 
     def sync_navigation(self, index):
         panel = self.tabs.widget(index)
-        if panel is self.report:
-            index = self.tabs.indexOf(self.map_panel)
-        elif panel is self.import_panel or panel is getattr(self, "monitor", None):
+        if panel is self.import_panel or panel is getattr(self, "monitor", None):
             index = self.tabs.indexOf(self.settings_panel)
         if button := self.navigation.button(index):
             button.setChecked(True)
@@ -592,7 +579,6 @@ class FocusWindow(QMainWindow):
         box.blockSignals(False)
         if addresses_changed and self.incidents:
             self.render_incidents()
-        self.update_map()
         self.update_report()
 
     def refresh_incidents(self):
@@ -624,7 +610,6 @@ class FocusWindow(QMainWindow):
             return
         self.incidents = incidents
         self.render_incidents()
-        self.update_map()
         self.update_report()
 
     def update_report(self):
@@ -1207,10 +1192,7 @@ class FocusWindow(QMainWindow):
             self.preview_upload(row, None)
         QTimer.singleShot(0, self.process_next)
 
-    def open_tab(self, index):
-        if self.tabs.widget(index) is self.map_panel and not self.map_opened:
-            self.map_opened = True
-            self.map_panel.open_map()
+    def open_tab(self, _index):
         self.refresh_mail()
         if not self.demo:
             self.refresh_monitor()
@@ -1219,20 +1201,7 @@ class FocusWindow(QMainWindow):
         if self.tabs.currentWidget() == self.monitor:
             self.monitor.refresh()
 
-    def update_map(self):
-        markers = []
-        for kind, records in (("camera", self.cameras), ("incident", self.incidents)):
-            for item_id, item in records.items():
-                point = coordinates(item)
-                if point is None or item.get("status") == "rejected":
-                    continue
-                label = self.camera_name(item_id) if kind == "camera" else CLASSES.get(item.get("class_id"), "Инцидент")
-                if item.get("status") == "pending":
-                    label += " · на проверке"
-                markers.append({"id": item_id, "kind": kind, "label": label, "coordinates": point, "status": item.get("status")})
-        self.map_panel.set_markers(markers)
-
-    def select_on_map(self, incident_id):
+    def select_incident(self, incident_id):
         self.tabs.setCurrentIndex(0)
         for widget in (self.filter_group, self.filter_class, self.filter_status):
             widget.blockSignals(True)
@@ -1242,7 +1211,3 @@ class FocusWindow(QMainWindow):
         if incident_id in self.incidents and not in_period(self.incidents[incident_id], self.queue_period.bounds()):
             self.queue_period.set_period("all")
         self.filter_incident_types()
-
-    def closeEvent(self, event):
-        self.map_panel.shutdown()
-        super().closeEvent(event)

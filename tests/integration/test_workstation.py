@@ -449,7 +449,7 @@ def test_desktop_client_uses_the_local_api_and_loads_incident(tmp_path, payload,
                 wait_for(lambda: any(row.get("class_id") == "road_ice" for row in window.incidents.values()))
                 ice_id = next(key for key, row in window.incidents.items() if row["class_id"] == "road_ice")
                 assert not window.incidents[ice_id].get("dispatch")
-                window.select_on_map(ice_id)
+                window.select_incident(ice_id)
                 wait_for(window.confirm_incident.isVisible)
                 assert "Гололёд · Наледь на одной полосе" == window.detail_title.text()
                 window.confirm_incident.click()

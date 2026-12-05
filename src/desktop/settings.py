@@ -3,7 +3,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QFormLayout, QLabel, QPushButton, QSpinBox, QTabWidget, QTextBrowser,
+    QFormLayout, QLabel, QPushButton, QSpinBox, QTabWidget, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
@@ -26,10 +26,10 @@ HELP = """
 <p>В очереди инцидентов нажмите календарь рядом с кнопкой «Обновить», чтобы выбрать период регистрации.
 По умолчанию показан последний месяц. Фильтр «Завершено» показывает все закрытые заявки.
 Для просмотра выполненных с опозданием выберите «Выполнено».</p>
-<h3>Карта и проблемные места</h3>
-<p>В разделе «Карта» нажмите «Проблемные места». Выберите место, чтобы увидеть описание и сводку заявок.
-Кнопка «Скачать список» сохраняет список за выбранный период в CSV. Повторные кадры одной карточки
-учитываются один раз. Для списка мест интернет и ключ карты не требуются.</p>
+<h3>Проблемные места</h3>
+<p>Откройте «Проблемные места» в левом меню. Выберите место, чтобы увидеть описание и сводку заявок.
+Кнопка «Скачать список» сохраняет список за выбранный период в книгу Excel (.xlsx).
+Повторные кадры одной карточки учитываются один раз.</p>
 <h3>Ошибки и данные</h3>
 <p>Если модель недоступна, проверьте её статус в заголовке и обратитесь к администратору установки.
 Карточки и сохранённые кадры доступны при отказе модели. Рабочий и демонстрационный режимы по
@@ -39,7 +39,6 @@ HELP = """
 
 class SettingsPanel(QTabWidget):
     refresh_changed = Signal(int)
-    map_changed = Signal(bool)
 
     def __init__(self, profile: Path | None):
         super().__init__()
@@ -58,14 +57,6 @@ class SettingsPanel(QTabWidget):
 
         privacy = QWidget()
         layout = QVBoxLayout(privacy)
-        self.online_map = QCheckBox("Разрешить подключение к Яндекс Картам")
-        self.online_map.setChecked(self.read("privacy/online_map", True, bool))
-        self.online_map.toggled.connect(self.save_map)
-        layout.addWidget(self.online_map)
-        layout.addWidget(self.paragraph(
-            "При открытии онлайн-карты внешний сервис получает сетевой запрос. Карта отображает "
-            "координаты, типы и подписи точек. Изображения и токен локального API остаются в приложении."
-        ))
         layout.addWidget(self.paragraph(
             "Кадры, SQLite и журналы хранятся в локальном профиле. Используйте разрешённые источники. "
             "Организация, которая обрабатывает данные, определяет правовое основание, круг доступа, "
@@ -104,8 +95,3 @@ class SettingsPanel(QTabWidget):
         if self.settings is not None:
             self.settings.setValue("interface/refresh_seconds", seconds)
         self.refresh_changed.emit(seconds)
-
-    def save_map(self, enabled):
-        if self.settings is not None:
-            self.settings.setValue("privacy/online_map", enabled)
-        self.map_changed.emit(enabled)

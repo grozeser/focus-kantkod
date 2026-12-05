@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 from PySide6.QtCore import QBuffer, QIODevice, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QImageReader
@@ -73,8 +73,6 @@ class Mailbox(QWidget):
         self.photos.currentIndexChanged.connect(self.show_photo)
         self.open = QPushButton("Карточка")
         self.open.clicked.connect(lambda: self.open_incident(self.current["incident_id"]) if self.current else None)
-        self.map = QPushButton("На карте")
-        self.map.clicked.connect(self.open_map)
         self.route = QPushButton("Уточнить службу")
         self.route.clicked.connect(self.choose_route)
         self.retry = QPushButton("Повторить отправку")
@@ -108,7 +106,7 @@ class Mailbox(QWidget):
             right.addWidget(widget)
         right.addWidget(self.body, 2)
         navigation = QHBoxLayout()
-        for widget in (self.photos, self.open, self.map):
+        for widget in (self.photos, self.open):
             navigation.addWidget(widget)
         right.addLayout(navigation)
         right.addWidget(self.preview, 2)
@@ -269,7 +267,6 @@ class Mailbox(QWidget):
             self.photos.setCurrentIndex(max(0, self.photos.findData(previous)))
         self.photos.blockSignals(False)
         self.open.setEnabled(bool(row))
-        self.map.setEnabled(bool(row and row.get("location")))
         self.route.setVisible(bool(row and row["can_route"]))
         self.retry.setVisible(bool(row and row["retry"]))
         self.accept.setVisible(bool(self.demo and row and row["can_reply"] and row["state"] == "Отправлено"))
@@ -295,11 +292,6 @@ class Mailbox(QWidget):
                                         [{"bbox_xyxy": bbox}] if bbox else [])
 
         self.api.request("GET", f'/frames/{quote(photo_id, safe="")}/image', loaded, binary=True)
-
-    def open_map(self):
-        if self.current and (point := self.current.get("location")):
-            query = urlencode({"pt": f'{point["longitude"]},{point["latitude"]}', "z": 18})
-            QDesktopServices.openUrl(QUrl(f"https://yandex.ru/maps/?{query}"))
 
     def update_clock(self):
         row = self.current

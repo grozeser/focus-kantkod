@@ -10,11 +10,12 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+from openpyxl import load_workbook
 from PySide6.QtCore import QDate, QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtNetwork import QNetworkProxy
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDateEdit, QDialogButtonBox, QFileDialog, QPushButton
+from PySide6.QtWidgets import QApplication, QDateEdit, QDialogButtonBox, QFileDialog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
@@ -113,15 +114,12 @@ class DesktopTests(unittest.TestCase):
             active.engaged.emit()
             self.assertEqual([box for box in filters if box.property("featured")], [active])
         self.assertEqual([button.accessibleName() for button in window.navigation.buttons()],
-                         ["Инциденты", "Почта", "Карта", "Настройки"])
-        map_index = window.tabs.indexOf(window.map_panel)
-        window.navigation.button(map_index).click()
-        self.assertIs(window.tabs.currentWidget(), window.map_panel)
-        places = next(button for button in window.map_panel.findChildren(QPushButton)
-                      if button.text() == "Проблемные места")
-        places.click()
+                         ["Инциденты", "Почта", "Проблемные места", "Настройки"])
+        places_index = window.tabs.indexOf(window.report)
+        window.navigation.button(places_index).click()
         self.assertIs(window.tabs.currentWidget(), window.report)
-        self.assertEqual(window.navigation.checkedId(), map_index)
+        self.assertEqual(window.navigation.checkedId(), places_index)
+        self.assertFalse(any(window.tabs.tabText(i) == "Карта" for i in range(window.tabs.count())))
         window.open_settings()
         self.assertEqual(window.navigation.checkedId(), window.tabs.indexOf(window.settings_panel))
 
@@ -239,7 +237,7 @@ class DesktopTests(unittest.TestCase):
             for item in view.scene().items()
         ))
 
-    def test_window_opens_card_and_map_without_key(self):
+    def test_window_opens_card_after_import(self):
         window = FocusWindow(self.demo, "", demo=True)
         self.addCleanup(window.close)
         window.show()
@@ -259,9 +257,7 @@ class DesktopTests(unittest.TestCase):
             for index in range(window.import_list.count())
         ]
         self.assertEqual(outcomes, ["done", "failed"])
-        window.tabs.setCurrentWidget(window.map_panel)
-        self.assertIn("FOCUS_YANDEX_MAPS_KEY", window.map_panel.status.text())
-        window.map_panel.select_incident("incident-2")
+        window.select_incident("incident-2")
         await_call(lambda done: QTimer.singleShot(300, lambda: done(None, None)))
         self.assertEqual(window.tabs.currentIndex(), 0)
         self.assertEqual(window.current_incident["class_id"], "flooding")
@@ -281,16 +277,10 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.settings_panel.tabText(window.settings_panel.currentIndex()), "Справка")
         window.settings_panel.refresh.setValue(20)
         self.assertEqual(window.queue_timer.interval(), 20000)
-        window.settings_panel.online_map.click()
-        with patch.object(window.map_panel.probe, "start") as probe:
-            window.map_panel.open_map()
-            probe.assert_not_called()
-        self.assertIn("отключено", window.map_panel.status.text())
 
         reopened = FocusWindow(self.demo, "configured", demo=True, profile=profile)
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.queue_timer.interval(), 20000)
-        self.assertFalse(reopened.settings_panel.online_map.isChecked())
         self.assertEqual(display_time("2026-12-03T22:15:00Z"), "04.12 00:15")
 
     def test_loopback_map_serves_only_its_assets(self):
@@ -382,12 +372,17 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(report.description.text(), "Набережная")
         self.assertIn("Затоплена одна полоса — 1", report.detail.text())
         self.assertIn("Вода перекрыла тротуар — 1", report.detail.text())
-        output = Path(self.directory.name) / "Проблемные места.csv"
+        output = Path(self.directory.name) / "Проблемные места.xlsx"
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(output), "")):
             report.download.click()
-        contents = output.read_text(encoding="utf-8-sig")
-        self.assertIn("Набережная", contents)
-        self.assertNotIn("Мост", contents)
+        book = load_workbook(output, read_only=True)
+        self.addCleanup(book.close)
+        self.assertEqual(book.sheetnames, ["Проблемные места"])
+        contents = list(book.active.values)
+        self.assertEqual(len(contents), 2)
+        self.assertEqual(contents[1][:4], ("Набережная", None, 2, 1))
+        self.assertEqual(contents[1][4].date().isoformat(), "2026-02-21")
+        self.assertIn("Вода перекрыла тротуар: 1", contents[1][5])
 
     def test_queue_period_selects_completed_and_late_cases(self):
         window = FocusWindow(self.demo, "", demo=True)
@@ -446,7 +441,7 @@ class DesktopTests(unittest.TestCase):
         wait_until(lambda: any(row.get("demo_scenario") for row in window.incidents.values()))
         self.assertTrue(window.pending_indicator.isVisible())
         incident_id = next(key for key, row in window.incidents.items() if row.get("demo_scenario"))
-        window.select_on_map(incident_id)
+        window.select_incident(incident_id)
         wait_until(lambda: window.evidence.count() == 2)
         self.assertEqual(window.evidence.tabText(1), "Ракурс 1")
         window.next_photo.click()

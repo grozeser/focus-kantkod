@@ -1,7 +1,10 @@
-import csv
-import io
 from collections import Counter
 from datetime import datetime
+from io import BytesIO
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
 from PySide6.QtCore import QDate, QIODevice, QSaveFile, Qt, Signal
 from PySide6.QtWidgets import (
@@ -168,39 +171,51 @@ def problem_places(incidents, cameras, bounds):
 
 
 def write_place_list(path, places):
-    def spreadsheet_text(value):
-        return "'" + value if value.lstrip()[:1] in ("=", "+", "-", "@") else value
-
-    text = io.StringIO(newline="")
-    rows = csv.writer(text, delimiter=";")
-    rows.writerow(["Место", "Координаты", "Зарегистрировано", "Завершено", "Последняя регистрация", "Проблемы"])
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Проблемные места"
+    sheet.append(["Место", "Координаты", "Зарегистрировано", "Завершено", "Последняя регистрация", "Проблемы"])
+    for cell in sheet[1]:
+        cell.font = Font(color="FFFFFF", bold=True)
+        cell.fill = PatternFill(fill_type="solid", fgColor="73374D")
+    for column, width in enumerate((46, 25, 20, 15, 25, 65), 1):
+        sheet.column_dimensions[get_column_letter(column)].width = width
     for place in places:
-        summary = ", ".join(f"{name}: {count}" for name, count in sorted(place["types"].items()))
-        rows.writerow([spreadsheet_text(place["title"]), place["coordinates"], place["count"], place["closed"],
-                       place["latest"].toString("dd.MM.yyyy"), spreadsheet_text(summary)])
+        summary = "\n".join(f"{name}: {count}" for name, count in sorted(place["types"].items()))
+        date = place["latest"].toPython() if place["latest"].isValid() else None
+        sheet.append([place["title"], place["coordinates"], place["count"], place["closed"], date, summary])
+        _, coordinates, _, _, last, problems = sheet[sheet.max_row]
+        # Imported names and notes are plain text even if they begin with an Excel formula prefix.
+        for cell in (sheet.cell(sheet.max_row, 1), coordinates, problems):
+            cell.data_type = "s"
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+        last.number_format = "dd.mm.yyyy"
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    data = BytesIO()
+    book.save(data)
+    book.close()
+    content = data.getvalue()
     file = QSaveFile(str(path))
     if not file.open(QIODevice.OpenModeFlag.WriteOnly):
         return False
-    data = text.getvalue().encode("utf-8-sig")
-    return file.write(data) == len(data) and file.commit()
+    return file.write(content) == len(content) and file.commit()
 
 
 class HotspotReport(QWidget):
-    def __init__(self, go_back):
+    def __init__(self):
         super().__init__()
         self.records, self.cameras, self.places = [], {}, []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 12)
         bar = QHBoxLayout()
-        back = QPushButton("К карте")
-        back.clicked.connect(go_back)
         self.period = PeriodButton("all")
         self.period.changed.connect(self.render)
         self.download = QPushButton("Скачать список", objectName="primary")
         self.download.clicked.connect(self.download_list)
-        for widget in (back, self.period, self.download):
-            bar.addWidget(widget)
-        bar.insertStretch(1, 1)
+        bar.addWidget(self.period)
+        bar.addStretch(1)
+        bar.addWidget(self.download)
         title = QLabel("Проблемные места", objectName="heading")
         layout.addWidget(title)
         layout.addLayout(bar)
@@ -271,9 +286,11 @@ class HotspotReport(QWidget):
                             f"Завершено: {place['closed']}\nПоследняя регистрация: {date}\n\n{summary}")
 
     def download_list(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Скачать список", "Проблемные места.csv", "Таблица CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Скачать список", "Проблемные места.xlsx", "Книга Excel (*.xlsx)",
+        )
         if path:
-            if not path.lower().endswith(".csv"):
-                path += ".csv"
+            if not path.lower().endswith(".xlsx"):
+                path += ".xlsx"
             saved = write_place_list(path, self.places)
             self.summary.setText(f"Список сохранён · Мест: {len(self.places)}" if saved else "Не удалось сохранить список")
