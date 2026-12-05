@@ -140,11 +140,12 @@ def main():
     payload = (args.payload or default_payload()).resolve()
     mock = args.mock or (not (args.real or args.lora) and (payload / "mock-preview").is_file())
     local_build = (payload / "focus-release").is_file() or (payload / "mentor-local").is_file()
+    use_lora = args.lora or (not args.real and (payload / "lora-default").is_file())
     if local_build and mock:
         parser.error("This local build uses the installed model. Test fixtures are not included.")
     profile = default_profile(mock)
     if local_build:
-        profile = profile.parent / ("Focus100" if (payload / "focus-release").is_file() else "Mentors602") / ("LoRA" if args.lora else "Qwen")
+        profile = profile.parent / ("Focus100" if (payload / "focus-release").is_file() else "Mentors602") / ("LoRA" if use_lora else "Qwen")
     data_dir = (args.data_dir or profile).resolve()
     if args.install_model or args.use_bundled_model:
         if mock:
@@ -166,7 +167,7 @@ def main():
     ffmpeg = args.ffmpeg.resolve(strict=True) if args.ffmpeg else None
     app = create_app(data_dir, payload, token, mock=mock, ffmpeg=ffmpeg, direct_mail=True,
                      detailed_vision=args.detailed_vision, seed_demo=not (args.backend_only or args.smoke),
-                     require_confirmation=True, use_lora=args.lora, auto_known_routes=local_build and not mock)
+                     require_confirmation=True, use_lora=use_lora, auto_known_routes=local_build and not mock)
     server = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=args.port, access_log=False, timeout_graceful_shutdown=5,
     ))

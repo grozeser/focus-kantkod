@@ -83,7 +83,7 @@ Name: "{autoprograms}\Focus 6.0.2 · LoRA"; Filename: "{app}\Focus.exe"; Paramet
 #elif defined(FocusRelease)
 Name: "{autoprograms}\Фокус 1.0"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
 #ifdef BundledLora
-Name: "{autoprograms}\Фокус 1.0 · LoRA"; Filename: "{app}\Focus.exe"; Parameters: "--lora"; WorkingDir: "{app}"; Check: RegisterInstall
+Name: "{autoprograms}\Фокус 1.0 · Qwen"; Filename: "{app}\Focus.exe"; Parameters: "--real"; WorkingDir: "{app}"; Check: RegisterInstall
 #endif
 #else
 Name: "{autoprograms}\Focus"; Filename: "{app}\Focus.exe"; WorkingDir: "{app}"; Check: RegisterInstall
